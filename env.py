@@ -16,6 +16,15 @@ Economy
   * A trait can't be sold while another owned trait requires it.
 
 Use `MaskablePPO` from sb3-contrib: it calls `env.action_masks()` itself.
+
+Two-sided game
+  The plague side (above) is one agent. The authorities are a second agent, the "cure director":
+  every step it spends research FUNDS on
+      1 research   faster cure           2 surveillance   notice the outbreak sooner
+      3 campaign   hygiene campaign     4.. close / reopen a city's airport or port
+  Funds come from public concern (awareness), so the director is nearly broke until the plague is
+  noticed, and every closed airport or port costs upkeep. See defender_env.DefenderEnv for the
+  gym wrapper used to train it; here the director can also be scripted, random or a loaded model.
 """
 
 from __future__ import annotations
@@ -28,12 +37,12 @@ from gymnasium import spaces
 
 from presets import DISEASES, demo_cities, load_network
 from simulator import City, Conditions, Modifiers, World, gravity_mixing
-from traits import TIER_GROWTH, TRAITS, Trait
+from gene_traits import TIER_GROWTH, TRAITS, Trait
 
 WAIT = 0
 
 _MULTIPLICATIVE = ("transmissibility", "incubation", "infectious",
-                   "lethality", "oral", "respiratory")
+                   "lethality", "oral", "respiratory", "land")
 
 DEFAULT_REWARD_WEIGHTS = {
     "infection": 1.0,      # per fraction of world population newly infected
@@ -56,20 +65,21 @@ class OutbreakEnv(gym.Env):
         hygiene: float = 0.0,
         air_scale: float = 1.0,
         sea_scale: float = 1.0,
+        land_scale: float = 1.0,
         cure_scale: float = 1.0,
         reaction_scale: float = 1.0,
         surveillance: float = 1.0,
-        defender: str = "none",
+        defender: str = "scripted",
         start_day: int = 0,
         days_per_step: int = 7,
-        max_days: int = 540,
+        max_days: int = 720,
         randomize: bool = False,
         traits: list[Trait] | None = None,
         allow_selling: bool = True,
-        sell_refund: float = 0.5,
+        sell_refund: float = 0.15,
         sell_weight: float = 2.0,
         reward_weights: dict | None = None,
-        cure_days: float = 40.0,
+        cure_days: float = 300.0,
         render_mode: str | None = None,
     ):
         super().__init__()
@@ -101,9 +111,14 @@ class OutbreakEnv(gym.Env):
         # defender / difficulty inputs (the player can change these live to make the AI's job harder)
         #   cure_scale     x speed of cure research        reaction_scale  x how fast authorities react
         #   surveillance   x how easily the outbreak is noticed
-        assert defender in ("none", "random")
-        self.defender = defender      # "random": scripted closures during training; "none": a human (or nobody) decides
-        self.default_user = dict(hygiene=hygiene, air_scale=air_scale, sea_scale=sea_scale,
+        assert defender in ("none", "scripted", "random", "policy", "mixed", "external")
+        # "none": no director (cure crawls at its base rate); "scripted": rule-based director;
+        # "random": random legal actions; "policy": self.defender_policy(obs, mask) -> action (a trained agent);
+        # "mixed": pick one of scripted / random / policy per episode (training the plague agent);
+        # "external": defender_env.DefenderEnv applies the director's actions itself
+        self.defender = defender
+        self.defender_policy = None
+        self.default_user = dict(hygiene=hygiene, air_scale=air_scale, sea_scale=sea_scale, land_scale=land_scale,
                                  cure_scale=cure_scale, reaction_scale=reaction_scale,
                                  surveillance=surveillance, start_day=start_day)
         self.days_per_step = days_per_step
@@ -118,9 +133,16 @@ class OutbreakEnv(gym.Env):
 
         # obs = [infected frac per city (n), immune/dead frac per city (n),
         #        owned flags (T), current prices (T), globals (G)]
-        self._n_globals = 24
+        self._n_globals = 27
         obs_dim = 2 * self.n + 2 * self.n_traits + self._n_globals + 2 * self.n   # + closure flags
         self.observation_space = spaces.Box(-1.0, 10.0, shape=(obs_dim,), dtype=np.float32)
+
+        # cure director: 0 wait, 1 research, 2 surveillance, 3 campaign, 4+i toggle air i, 4+n+i toggle sea i
+        self.n_def_actions = 4 + 2 * self.n
+        self.def_obs_dim = 3 * self.n + 12
+        net = self.network or {}
+        ports = net.get("ports") or {}
+        self._has_port = np.array([ports.get(c.name) is not None if ports else True for c in self.cities])
 
         self.world: World | None = None
         self._pop_total = float(sum(c.population for c in self.cities))
@@ -144,6 +166,7 @@ class OutbreakEnv(gym.Env):
             user["hygiene"] = float(rng.uniform(0.0, 1.0))
             user["air_scale"] = float(np.exp(rng.uniform(np.log(0.3), np.log(3.0))))
             user["sea_scale"] = float(np.exp(rng.uniform(np.log(0.3), np.log(3.0))))
+            user["land_scale"] = float(np.exp(rng.uniform(np.log(0.3), np.log(4.0))))
             user["cure_scale"] = float(np.exp(rng.uniform(np.log(0.6), np.log(2.5))))
             user["reaction_scale"] = float(np.exp(rng.uniform(np.log(0.5), np.log(2.0))))
             user["surveillance"] = float(np.exp(rng.uniform(np.log(0.5), np.log(2.0))))
@@ -156,10 +179,10 @@ class OutbreakEnv(gym.Env):
         self.user = user
         self.disease_name = disease
         cond = Conditions(hygiene=user["hygiene"], air_scale=user["air_scale"],
-                          sea_scale=user["sea_scale"], start_day=user["start_day"])
+                          sea_scale=user["sea_scale"], land_scale=user["land_scale"], start_day=user["start_day"])
         net = self.network or {}
         self.world = World(self.cities, DISEASES[disease], cond, mixing=self.mixing,
-                           air=net.get("air"), sea=net.get("sea"),
+                           air=net.get("air"), sea=net.get("sea"), land=net.get("land"),
                            seed=int(rng.integers(0, 2**31 - 1)))
         self.world.reset(patient_zero=start_city, initial_infected=10)
 
@@ -170,6 +193,18 @@ class OutbreakEnv(gym.Env):
         self.awareness = 0.0
         self.response = 0.0
         self.cure = 0.0
+        self.funds = 10.0
+        self.research_level = 0
+        self.surv_level = 0
+        self.campaigns = 0
+        mode = self.defender
+        if mode == "mixed":
+            mode = str(rng.choice(["scripted", "random"] + (["policy", "policy"] if self.defender_policy else [])))
+        if mode == "policy" and self.defender_policy is None:
+            mode = "scripted"
+        self._def_mode = mode
+        self.defender_events = []          # (day, text) of the director's actions, for the viewer's news feed
+        self.origin_city = start_city
         self._recompute_modifiers()
         self._apply_response()
         return self._obs(), self._info()
@@ -189,8 +224,11 @@ class OutbreakEnv(gym.Env):
                 illegal = True
                 reward -= self.w["illegal"]
 
-        if self.defender == "random":
-            self._random_defender()
+        self._defender_turn()
+        return self._advance(reward, illegal)
+
+    def _advance(self, reward: float, illegal: bool):
+        """Simulate one decision interval (days_per_step days) and score it for the plague side."""
         w = self.world
         cum0 = w.cum_infections.sum()
         dead0 = w.D.sum()
@@ -203,6 +241,7 @@ class OutbreakEnv(gym.Env):
             before = w.cum_infections.copy()
             w.step(1)
             self._update_government()
+            self._update_funds()
             self._earn_points(before)
             if (w.E.sum() + w.I.sum()) == 0:
                 # dying out early is a failure; burning out after infecting
@@ -240,7 +279,8 @@ class OutbreakEnv(gym.Env):
 
     def refunds(self) -> np.ndarray:
         """Points returned if each owned trait were sold now (0 for unowned)."""
-        return np.where(self.unlocked, np.rint(self.sell_refund * self.paid), 0).astype(np.int64)
+        # devolving gives back only a token 2-4 points (sell_refund of the price, clipped)
+        return np.where(self.unlocked, np.clip(np.rint(self.sell_refund * self.paid), 2, 4), 0).astype(np.int64)
 
     def action_masks(self) -> np.ndarray:
         """Boolean vector, True where the action is legal right now."""
@@ -263,15 +303,142 @@ class OutbreakEnv(gym.Env):
         arr = self.world.air_open if mode == "air" else self.world.sea_open
         arr[city] = 0.0 if closed else 1.0
 
-    def _random_defender(self) -> None:
-        """Scripted opponent for training: now and then closes or reopens an airport or port."""
-        rng = self.np_random
-        if rng.random() < 0.12:
-            w = self.world
-            i, mode = int(rng.integers(self.n)), ("air", "sea")[int(rng.integers(2))]
-            arr = w.air_open if mode == "air" else w.sea_open
-            n_closed = int((w.air_open == 0).sum() + (w.sea_open == 0).sum())
-            self.set_closure(i, mode, closed=bool(arr[i] == 1 and n_closed < 6))
+    # ------------------------------------------------------------------
+    # Cure director (the second agent)
+    # ------------------------------------------------------------------
+
+    MAX_RESEARCH, MAX_SURV, MAX_CAMPAIGNS, MAX_CLOSED = 4, 3, 3, 8
+    CLOSE_COST, CAMPAIGN_COST = 5.0, 10.0
+
+    def research_cost(self) -> float:
+        return 8.0 * (self.research_level + 1)
+
+    def surveillance_cost(self) -> float:
+        return 8.0 * (self.surv_level + 1)
+
+    def n_closed(self) -> int:
+        return int((self.world.air_open == 0).sum() + (self.world.sea_open == 0).sum())
+
+    def defender_masks(self) -> np.ndarray:
+        n, w = self.n, self.world
+        m = np.zeros(self.n_def_actions, dtype=bool)
+        m[0] = True
+        m[1] = self.research_level < self.MAX_RESEARCH and self.funds >= self.research_cost()
+        m[2] = self.surv_level < self.MAX_SURV and self.funds >= self.surveillance_cost()
+        m[3] = self.campaigns < self.MAX_CAMPAIGNS and self.funds >= self.CAMPAIGN_COST
+        can_close = self.funds >= self.CLOSE_COST and self.n_closed() < self.MAX_CLOSED
+        m[4:4 + n] = (w.air_open == 0) | can_close
+        m[4 + n:4 + 2 * n] = ((w.sea_open == 0) | can_close) & self._has_port
+        return m
+
+    def apply_defender(self, a: int) -> bool:
+        """Carry out one director action. Returns False (and does nothing) if it was illegal."""
+        a = int(a)
+        if a == 0:
+            return True
+        if not self.defender_masks()[a]:
+            return False
+        n, w = self.n, self.world
+        if a == 1:
+            self.funds -= self.research_cost()
+            self.research_level += 1
+        elif a == 2:
+            self.funds -= self.surveillance_cost()
+            self.surv_level += 1
+        elif a == 3:
+            self.funds -= self.CAMPAIGN_COST
+            self.campaigns += 1
+        else:
+            arr, i = (w.air_open, a - 4) if a < 4 + n else (w.sea_open, a - 4 - n)
+            if arr[i] == 1:
+                self.funds -= self.CLOSE_COST
+                arr[i] = 0.0
+            else:
+                arr[i] = 1.0
+        return True
+
+    def defender_action_name(self, a: int) -> str:
+        n = self.n
+        if a == 0:
+            return "wait"
+        if a == 1:
+            return "fund cure research"
+        if a == 2:
+            return "boost surveillance"
+        if a == 3:
+            return "hygiene campaign"
+        if a < 4 + n:
+            i = a - 4
+            return f"{'reopen' if self.world.air_open[i] == 0 else 'close'} airport: {self.cities[i].name}"
+        i = a - 4 - n
+        return f"{'reopen' if self.world.sea_open[i] == 0 else 'close'} port: {self.cities[i].name}"
+
+    def detected(self) -> np.ndarray:
+        """Per-city prevalence the authorities can see (cases below the detection floor are invisible)."""
+        w = self.world
+        prev = (w.E + w.I) / w.pop.astype(np.float64)
+        floor = 2e-5 / (self.user["surveillance"] * (1 + 0.5 * self.surv_level))
+        return np.where(prev > floor, prev, 0.0)
+
+    def defender_obs(self) -> np.ndarray:
+        w = self.world
+        doy = 2 * math.pi * w.day_of_year() / 365.0
+        seen = self.detected()
+        g = np.array([
+            self.funds / 50.0, self.research_level / self.MAX_RESEARCH, self.surv_level / self.MAX_SURV,
+            self.campaigns / self.MAX_CAMPAIGNS, self.awareness, self.response, min(self.cure, 1.0),
+            w.day / self.max_days, math.sin(doy), math.cos(doy),
+            (seen > 0).sum() / self.n, w.D.sum() / self._pop_total * 50.0,
+        ])
+        obs = np.concatenate([np.sqrt(seen * 10.0), w.air_open, w.sea_open, g])
+        return np.clip(obs, -1.0, 10.0).astype(np.float32)
+
+    def _scripted_defender(self, mask: np.ndarray) -> int:
+        """Rule-based director: fund research first, then surveillance, then close the worst airports."""
+        n, w = self.n, self.world
+        if mask[1]:
+            return 1
+        if self.awareness < 0.3 and mask[2]:
+            return 2
+        if self.awareness > 0.35:
+            seen = self.detected()
+            for i in np.argsort(-seen):
+                if seen[i] <= 0:
+                    break
+                if w.air_open[i] == 1 and mask[4 + i] and self.funds >= self.CLOSE_COST + 5:
+                    return 4 + int(i)
+        if self.funds < 2 and self.n_closed() > 0:               # can't afford upkeep: reopen one
+            for i in range(n):
+                if w.air_open[i] == 0:
+                    return 4 + i
+        return 0
+
+    def _defender_turn(self) -> None:
+        mode = self._def_mode
+        if mode in ("none", "external"):
+            return
+        mask = self.defender_masks()
+        self._last_def_name = None
+        if mode == "scripted":
+            a = self._scripted_defender(mask)
+        elif mode == "policy":
+            try:
+                a = int(self.defender_policy(self.defender_obs(), mask))
+            except Exception:                                    # noqa: BLE001  fall back rather than crash a game
+                a = self._scripted_defender(mask)
+        else:                                                    # random legal action, mostly waiting
+            a = 0
+            if self.np_random.random() < 0.3:
+                a = int(self.np_random.choice(np.flatnonzero(mask)))
+        name = self.defender_action_name(a)
+        if self.apply_defender(a) and a != 0:
+            self.defender_events.append((self.world.day, name))
+
+    def _update_funds(self) -> None:
+        """Daily: public concern funds the response; each closed airport / port costs upkeep."""
+        income = (1.0 + 6.0 * self.awareness) / 7.0
+        upkeep = 0.5 * self.n_closed() / 7.0
+        self.funds = min(60.0, max(0.0, self.funds + income - upkeep))
 
     def action_name(self, action: int) -> str:
         if action == WAIT:
@@ -324,18 +491,19 @@ class OutbreakEnv(gym.Env):
         w = self.world
         new_inf = (w.cum_infections - cum_before).sum() / self._pop_total
         newly_reached = ((cum_before == 0) & (w.cum_infections > 0)).sum()
-        self.points += 0.3 + 40.0 * math.sqrt(max(new_inf, 0.0)) + 4.0 * newly_reached
+        self.points += 0.25 + 32.0 * math.sqrt(max(new_inf, 0.0)) + 3.5 * newly_reached
 
     def _apply_response(self) -> None:
         """Government response feeds back into the user's sliders."""
         c = self.world.conditions
-        c.hygiene = min(1.0, self.user["hygiene"] + 0.5 * self.response)
+        c.hygiene = min(1.0, self.user["hygiene"] + 0.3 * self.response + 0.1 * self.campaigns)
         if self.layered:
-            # authorities restrict flights faster than shipping
-            c.air_scale = self.user["air_scale"] * (1.0 - 0.8 * self.response)
-            c.sea_scale = self.user["sea_scale"] * (1.0 - 0.5 * self.response)
+            # authorities restrict flights most, then shipping, then overland travel
+            c.air_scale = self.user["air_scale"] * (1.0 - 0.6 * self.response)
+            c.sea_scale = self.user["sea_scale"] * (1.0 - 0.4 * self.response)
+            c.land_scale = self.user["land_scale"] * (1.0 - 0.3 * self.response)
         else:
-            c.mixing_scale = self.user["air_scale"] * (1.0 - 0.8 * self.response)
+            c.mixing_scale = self.user["air_scale"] * (1.0 - 0.6 * self.response)
 
     def severity(self) -> float:
         """
@@ -345,28 +513,34 @@ class OutbreakEnv(gym.Env):
         """
         return min(1.0, math.sqrt(self.world.disease.ifr / 0.02))
 
+    AWARE_K = 24.0
+
     def _update_government(self) -> None:
         """
-        Scripted opponent, reactive to how severe the plague is.
+        Scripted public reaction, driven ONLY by how many people are infected and how severe the
+        disease is (traits matter only through those two things).
 
-        awareness (detection): deaths alarm people directly; mere prevalence only
-            alarms in proportion to severity, so a mild, widespread plague stays
-            under the radar. Trait `visibility` scales the whole signal.
-        response: lagged follow-up of awareness (travel cuts, hygiene campaigns).
-        cure: progresses only once the plague is noticed, and faster the more
-            severe it is, so mild-and-spreading is the safe way to start and
-            severity is something to buy late.
+        awareness: 1 - exp(-K * surveillance * infected_fraction * (0.15 + 0.85 * severity)).
+            A mild plague is noticed only once a large share of people are infected; a deadly one
+            is noticed while still small. It rises within about a week and decays slowly.
+        response: slow follow-up of awareness (travel cuts, hygiene campaigns), about 50 days of lag.
+        cure: progresses only once the plague is noticed, faster the more severe it is, and faster
+            with the cure director's research funding.
         """
         w = self.world
         sev = self.severity()
-        dead_frac = w.D.sum() / self._pop_total
-        inf_frac = (w.E.sum() + w.I.sum()) / self._pop_total
-        signal = self.visibility * self.user["surveillance"] * (3000.0 * dead_frac + 5.0 * inf_frac * sev)
+        alive = max(self._pop_total - w.D.sum(), 1.0)
+        inf_frac = (w.E.sum() + w.I.sum()) / alive
+        signal = self.AWARE_K * self.user["surveillance"] * (1 + 0.5 * self.surv_level) * inf_frac * (0.15 + 0.85 * sev)
         raw = 1.0 - math.exp(-signal)
-        self.awareness = max(self.awareness * 0.995, raw)
-        self.response += min(1.0, 0.05 * self.user["reaction_scale"]) * (self.awareness - self.response)
+        if raw > self.awareness:
+            self.awareness += 0.15 * (raw - self.awareness)
+        else:
+            self.awareness *= 0.997
+        self.response += min(1.0, 0.02 * self.user["reaction_scale"]) * (self.awareness - self.response)
         urgency = 0.2 + 0.8 * sev
-        self.cure += self.cure_speed * self.user["cure_scale"] * self.awareness * urgency / self.cure_days
+        research = 1.0 + 0.5 * self.research_level            # the director's funding multiplies the base rate
+        self.cure += self.cure_speed * self.user["cure_scale"] * research * self.awareness * urgency / self.cure_days
 
     # ------------------------------------------------------------------
     # Observation / info
@@ -398,6 +572,9 @@ class OutbreakEnv(gym.Env):
             d.seasonality,
             self.n_sold / 5.0,
             self.severity(),
+            self.research_level / self.MAX_RESEARCH,
+            self.surv_level / self.MAX_SURV,
+            self.user["land_scale"] / 3.0,
             self.user["cure_scale"] / 3.0,
             self.user["reaction_scale"] / 3.0,
             self.user["surveillance"] / 3.0,
@@ -416,11 +593,16 @@ class OutbreakEnv(gym.Env):
             "awareness": self.awareness,
             "response": self.response,
             "cure": self.cure,
-            "ever_infected_frac": float(w.cum_infections.sum() / self._pop_total),
+            "ever_infected_frac": float(min(1.0, w.cum_infections.sum() / self._pop_total)),
             "dead": int(w.D.sum()),
             "cities_reached": int((w.cum_infections > 0).sum()),
             "unlocked": [t.name for t, u in zip(self.traits, self.unlocked) if u],
             "n_sold": self.n_sold,
+            "funds": self.funds,
+            "research_level": self.research_level,
+            "surv_level": self.surv_level,
+            "campaigns": self.campaigns,
+            "origin": self.origin_city,
             "closed_air": [self.cities[i].name for i in np.flatnonzero(w.air_open == 0)],
             "closed_sea": [self.cities[i].name for i in np.flatnonzero(w.sea_open == 0)],
         }

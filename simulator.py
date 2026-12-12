@@ -33,6 +33,8 @@ class Disease:
     ifr: float                # infection fatality ratio, 0..1
     oral_share: float = 0.0   # fraction of transmission via fecal-oral / water route (rest is respiratory/contact)
     seasonality: float = 0.0  # amplitude of seasonal forcing on the respiratory route, 0..1
+    waning_days: float = 0.0  # mean days until immunity fades (R -> S); 0 = lasting immunity
+    blurb: str = ""           # one-paragraph description shown in the game
 
     @property
     def sigma(self) -> float:
@@ -60,6 +62,7 @@ class Modifiers:
     oral: float = 1.0               # scales the fecal-oral route only
     respiratory: float = 1.0        # scales the respiratory route only
     heat_tolerance: float = 0.0     # 0..1, dampens the seasonal swing
+    land: float = 1.0               # scales the overland (road / rail / animal) travel layer
 
 
 @dataclass
@@ -79,6 +82,7 @@ class Conditions:
     mixing_scale: float = 1.0      # global multiplier on inter-city travel (both layers)
     air_scale: float = 1.0         # multiplier on the air layer (only when air/sea matrices are given)
     sea_scale: float = 1.0         # multiplier on the sea layer
+    land_scale: float = 1.0        # multiplier on the overland layer (user-controlled: there is no land-travel dataset)
     stochastic: bool = True
 
 
@@ -125,7 +129,8 @@ class World:
     def __init__(self, cities: list[City], disease: Disease,
                  conditions: Conditions | None = None,
                  mixing: np.ndarray | None = None, seed: int | None = None,
-                 air: np.ndarray | None = None, sea: np.ndarray | None = None):
+                 air: np.ndarray | None = None, sea: np.ndarray | None = None,
+                 land: np.ndarray | None = None):
         """
         Travel coupling, either
           * `mixing`: one row-stochastic matrix (legacy gravity model), or
@@ -143,6 +148,7 @@ class World:
             zeros = np.zeros((len(cities), len(cities)))
             self.air = zeros if air is None else np.asarray(air, dtype=float)
             self.sea = zeros if sea is None else np.asarray(sea, dtype=float)
+            self.land = zeros if land is None else np.asarray(land, dtype=float)
             self.base_mixing = None
         else:
             self.base_mixing = mixing if mixing is not None else gravity_mixing(cities)
@@ -171,7 +177,7 @@ class World:
         self.cum_infections = np.zeros(self.n, dtype=np.int64)
         self.first_infection_day = np.full(self.n, -1, dtype=np.int64)
         self.first_source = np.full(self.n, -1, dtype=np.int64)   # which city seeded each city (-1 = origin/none)
-        self.first_mode = np.full(self.n, -1, dtype=np.int64)     # 0 = air, 1 = sea
+        self.first_mode = np.full(self.n, -1, dtype=np.int64)     # 0 = air, 1 = sea, 2 = land
         self.origin = -1 if patient_zero is None else int(patient_zero)
         self.air_open = np.ones(self.n)      # 1 = airport open, 0 = closed (defender control)
         self.sea_open = np.ones(self.n)      # 1 = port open, 0 = closed
@@ -256,12 +262,15 @@ class World:
         p_inc = 1.0 - np.exp(-d.sigma)
         p_rec = 1.0 - np.exp(-d.gamma)
 
+        p_wan = 0.0 if d.waning_days <= 0 else 1.0 - np.exp(-1.0 / d.waning_days)
         if self.conditions.stochastic:
             new_E = self.rng.binomial(self.S, p_inf)
+            new_S = self.rng.binomial(self.R, p_wan) if p_wan > 0 else 0
             new_I = self.rng.binomial(self.E, p_inc)
             leaving = self.rng.binomial(self.I, p_rec)
             new_D = self.rng.binomial(leaving, d.ifr)
         else:
+            new_S = np.round(self.R * p_wan).astype(np.int64) if p_wan > 0 else 0
             new_E = np.round(self.S * p_inf).astype(np.int64)
             new_I = np.round(self.E * p_inc).astype(np.int64)
             leaving = np.round(self.I * p_rec).astype(np.int64)
@@ -276,7 +285,8 @@ class World:
         self.S -= new_E
         self.E += new_E - new_I
         self.I += new_I - leaving
-        self.R += new_R
+        self.R += new_R - new_S                       # immunity fades: R -> S
+        self.S += new_S
         self.D += new_D
         self.cum_infections += new_E
 
@@ -293,6 +303,11 @@ class World:
     def sea_eff(self) -> np.ndarray:
         return self.sea * np.outer(self.sea_open, self.sea_open)
 
+    @property
+    def land_eff(self) -> np.ndarray:
+        """Overland layer including the trait multiplier (borders are not closable in this version)."""
+        return self.land * self.modifiers.land
+
     def _attribute_first(self, first_hit: np.ndarray, mix: np.ndarray, prevalence: np.ndarray) -> None:
         """
         For cities infected for the first time today, sample which city seeded them (and by
@@ -308,8 +323,9 @@ class World:
             j = int(self._attr_rng.choice(self.n, p=w / w.sum()))
             self.first_source[i] = j
             if self.layered:
-                a, s = self.air_eff[i, j] * c.air_scale, self.sea_eff[i, j] * c.sea_scale
-                self.first_mode[i] = 0 if self._attr_rng.random() < a / max(a + s, 1e-12) else 1
+                m = np.array([self.air_eff[i, j] * c.air_scale, self.sea_eff[i, j] * c.sea_scale,
+                              self.land_eff[i, j] * c.land_scale])
+                self.first_mode[i] = int(self._attr_rng.choice(3, p=m / m.sum())) if m.sum() > 0 else 0
             else:
                 self.first_mode[i] = 0
 
@@ -317,7 +333,7 @@ class World:
         """Apply the travel scales to off-diagonal travel; the remainder of each row stays home."""
         if self.layered:
             c = self.conditions
-            off = (self.air_eff * c.air_scale + self.sea_eff * c.sea_scale) * c.mixing_scale
+            off = (self.air_eff * c.air_scale + self.sea_eff * c.sea_scale + self.land_eff * c.land_scale) * c.mixing_scale
             tot = off.sum(axis=1)
             off = off / np.maximum(tot, 1.0)[:, None]          # rows never exceed 1
             return off + np.diag(1.0 - off.sum(axis=1))
