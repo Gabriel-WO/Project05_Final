@@ -90,11 +90,12 @@ import pygame                                           # noqa: E402
 from presets import DISEASES, load_network              # noqa: E402
 from viewer import (AMBER, BG, BLUE, DIM, FAINT, FONT_NAMES, GREEN, H, RED, TEXT, W,   # noqa: E402
                     Viewer, make_screen, present, to_canvas_event, wrap_text)
+import gfx  # noqa: E402
 
 PLAGUE_ZIP = os.path.join(HERE, "models", "plague_agent.zip")
 DIRECTOR_ZIP = os.path.join(HERE, "models", "cure_director.zip")
 SOURCES_MD = os.path.join(HERE, "SOURCES.md")
-PANEL = (18, 26, 44)
+PANEL = (22, 50, 108)
 
 ABOUT = """# What this project is
 A Plague Inc.-style game whose opponents are trained with machine learning. Two AI agents play against each other on a real air and shipping network: a PLAGUE AGENT that decides which traits to evolve and when, and a CURE DIRECTOR that decides how to fund research, raise surveillance, and close airports and ports. You can play the plague yourself against the cure director, or change the world and the director's strength to make the plague agent's job harder.
@@ -128,11 +129,12 @@ class Btn:
 
 def draw_btn(screen, font, b: Btn, mouse):
     hover = b.enabled and b.rect.collidepoint(mouse)
-    fill = (46, 72, 112) if b.selected else ((38, 48, 72) if hover else (26, 33, 52))
-    pygame.draw.rect(screen, fill, b.rect, border_radius=8)
-    pygame.draw.rect(screen, BLUE if (hover or b.selected) else FAINT, b.rect, 2 if b.selected else 1, border_radius=8)
+    fill = (50, 112, 205) if b.selected else ((44, 84, 156) if hover else (30, 60, 120))
+    gfx.rect(screen, fill, b.rect, border_radius=8)
+    gfx.rect(screen, BLUE if (hover or b.selected) else FAINT, b.rect, 2 if b.selected else 1, border_radius=8)
     surf = font.render(b.label, True, TEXT if b.enabled else FAINT)
-    screen.blit(surf, surf.get_rect(center=b.rect.center))
+    r = surf.get_rect(center=(int(b.rect.centerx * gfx.SC), int(b.rect.centery * gfx.SC)))
+    screen.blit(surf, r)
 
 
 def wrap(font, text, width):
@@ -198,10 +200,10 @@ def ai_status():
 
 class App:
     def __init__(self):
-        self.screen = make_screen()
+        make_screen()
         pygame.display.set_caption("Outbreak sim")
         self.clock = pygame.time.Clock()
-        mk = lambda n, b=False: pygame.font.SysFont(FONT_NAMES, n, bold=b)
+        mk = lambda n, b=False: gfx.Font(n, b)
         self.f_s, self.f_m, self.f_l, self.f_xl, self.f_xxl = mk(14), mk(17), mk(22, True), mk(32, True), mk(52, True)
         self.state = "menu"
         self.disease = "influenza"
@@ -253,9 +255,10 @@ class App:
             self.start_install()
 
     def start_play(self):
+        gfx.begin_frame()
         self.screen.fill(BG)
         t = self.f_xl.render("loading...", True, TEXT)
-        self.screen.blit(t, t.get_rect(center=(W // 2, H // 2)))
+        self.screen.blit(t, t.get_rect(center=(int(W // 2 * gfx.SC), int(H // 2 * gfx.SC))))
         present(self.screen)
         usable, _ = ai_status()
         try:
@@ -351,10 +354,15 @@ class App:
 
     # ---------------------------------------------------------------- drawing
 
+    @property
+    def screen(self):
+        return gfx.canvas()
+
     def text(self, s, pos, font=None, color=TEXT, anchor="tl"):
         surf = (font or self.f_m).render(s, True, color)
         r = surf.get_rect()
-        setattr(r, {"tl": "topleft", "tc": "midtop", "tr": "topright", "mc": "center"}[anchor], pos)
+        setattr(r, {"tl": "topleft", "tc": "midtop", "tr": "topright", "mc": "center"}[anchor],
+                (int(pos[0] * gfx.SC), int(pos[1] * gfx.SC)))
         self.screen.blit(surf, r)
 
     def draw_buttons(self):
@@ -365,7 +373,7 @@ class App:
         usable, ai_text = ai_status()
         have_ai_pkgs = _have("torch") and _have("sb3_contrib")
         self.text("OUTBREAK SIM", (120, 60), self.f_xxl)
-        self.text("Two AIs, a plague and a cure director, fight on a real air and shipping network. Take over the plague, or make the AI's job harder.",
+        self.text("A plague AI and a cure AI fight over a real air and shipping network. Play the plague yourself, or make the AI's job harder.",
                   (122, 130), self.f_m, DIM)
         self.text("DISEASE", (120, 190), self.f_s, FAINT)
         self.text("WHO PLAYS THE PLAGUE?", (120, 290), self.f_s, FAINT)
@@ -386,7 +394,7 @@ class App:
             self.text(self.message, (120, 780), self.f_s, RED)
 
         box = pygame.Rect(740, 190, 740, 566)
-        pygame.draw.rect(self.screen, PANEL, box, border_radius=10)
+        gfx.rect(self.screen, PANEL, box, border_radius=10)
         d = DISEASES[self.disease]
         self.text(self.disease.upper(), (box.x + 24, box.y + 18), self.f_l, AMBER)
         stats = (f"R0 {d.r0:g}   incubation {d.incubation_days:g} d   infectious {d.infectious_days:g} d   "
@@ -405,14 +413,15 @@ class App:
              "Travel: simple distance model (data/network.json not found)", GREEN if net else AMBER),
             ("", TEXT),
             ("HOW A GAME GOES", FAINT),
-            ("1. Choose where it starts (click a city, or let the AI advisor pick).", TEXT),
-            ("2. EVOLVE: the game pauses while you buy traits (or watch the AI do it).", TEXT),
-            ("3. Awareness grows with how many are infected and how severe it is;", TEXT),
-            ("   the cure director then funds research and closes airports and ports.", TEXT),
-            ("4. World panel: hygiene, flights, shipping, land travel, season, and the", TEXT),
-            ("   authorities' cure speed, reaction and surveillance.", TEXT),
-            ("Keys: Space pause, E evolve, N +1 day, C cure AI panel, Up/Down speed (days per second), R restart, Tab disease,", DIM),
-            ("M who plays, L routes, P forecast, W world, G graph, S screenshot, Esc menu.", DIM),
+            ("1.  Pick where the outbreak starts (click a city, or let the advisor choose).", TEXT),
+            ("2.  Press E to evolve traits. The game pauses while you shop.", TEXT),
+            ("3.  Awareness rises with infected people and severity. The Cure AI then", TEXT),
+            ("     funds research and closes airports and ports. Press C to watch its moves.", TEXT),
+            ("4.  World button: hygiene, travel, season and the Cure AI's strength.", TEXT),
+            ("", TEXT),
+            ("KEYS", FAINT),
+            ("Space pause   E evolve   N +1 day   Up/Down speed   C Cure AI   W world", DIM),
+            ("G graph   L routes   P forecast   M who plays   R restart   Esc menu", DIM),
         ]
         for k, (s_, c) in enumerate(lines):
             self.text(s_, (box.x + 24, y + k * 25), self.f_m if c != FAINT else self.f_s, c)
@@ -433,15 +442,15 @@ class App:
                          Btn((120, 430, 420, 48), "Back to menu", "back")]
         self.draw_buttons()
         box = pygame.Rect(600, 160, 880, 420)
-        pygame.draw.rect(self.screen, PANEL, box, border_radius=10)
+        gfx.rect(self.screen, PANEL, box, border_radius=10)
         if not job:
             self.text("Press Start. Your current agents are backed up before they are replaced.", (box.x + 24, box.y + 24), self.f_m, DIM)
             return
         p = job.progress
         steps, total = p.get("steps", 0), max(p.get("total", 1), 1)
         frac = min(steps / total, 1.0)
-        pygame.draw.rect(self.screen, (40, 48, 68), (box.x + 24, box.y + 28, 830, 26), border_radius=6)
-        pygame.draw.rect(self.screen, BLUE, (box.x + 24, box.y + 28, int(830 * frac), 26), border_radius=6)
+        gfx.rect(self.screen, (40, 72, 134), (box.x + 24, box.y + 28, 830, 26), border_radius=6)
+        gfx.rect(self.screen, BLUE, (box.x + 24, box.y + 28, int(830 * frac), 26), border_radius=6)
         elapsed = time.time() - job.started
         eta = (elapsed / frac - elapsed) if frac > 0.02 and not job.done else 0
         self.text(f"{steps:,} / {total:,} steps   ({frac:.0%})", (box.x + 24, box.y + 68), self.f_m)
@@ -472,7 +481,7 @@ class App:
         self.buttons = [Btn((120, 160, 200, 52), "Install", "install_go", enabled=not running), Btn((340, 160, 200, 52), "Back", "back")]
         self.draw_buttons()
         box = pygame.Rect(120, 240, 1360, 560)
-        pygame.draw.rect(self.screen, PANEL, box, border_radius=10)
+        gfx.rect(self.screen, PANEL, box, border_radius=10)
         if job:
             for k, line in enumerate(job.log[-20:]):
                 self.text(line, (box.x + 20, box.y + 16 + k * 24), self.f_s, DIM)
@@ -509,6 +518,7 @@ class App:
                 self.viewer.update(dt)
                 self.viewer.draw()
                 continue
+            gfx.begin_frame()
             self.screen.fill(BG)
             getattr(self, f"draw_{self.state}")()
             present(self.screen)
