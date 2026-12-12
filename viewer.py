@@ -35,22 +35,22 @@ W, H = 1600, 900
 TOP, BOT = 52, 100
 SCALE = W / 350.0                                   # px per degree: lon -170..180 fills the width
 MAP_Y0 = TOP + (H - TOP - BOT - 138 * SCALE) / 2    # lat 80N .. 58S, centred between the bars
-SPEEDS = [0.5, 1, 2, 4, 8, 16]
+SPEEDS = [0.5, 1, 2, 4, 8, 16]                      # simulated days per second
 
-BG = (8, 14, 26)
-OCEAN = (10, 22, 38)
-LAND = (40, 48, 64)
-LAND_EDGE = (62, 72, 94)
+BG = (22, 38, 66)
+OCEAN = (30, 62, 104)
+LAND = (86, 112, 122)
+LAND_EDGE = (140, 168, 178)
 TEXT = (230, 235, 245)
-DIM = (130, 140, 162)
-FAINT = (78, 88, 110)
+DIM = (176, 188, 210)
+FAINT = (126, 142, 170)
 GREEN = (110, 220, 130)
 AMBER = (240, 184, 72)
 RED = (232, 72, 72)
 BLUE = (96, 164, 240)
 PURPLE = (176, 132, 232)
-TRACK = (36, 46, 68)
-PANEL = (14, 22, 38)
+TRACK = (58, 76, 110)
+PANEL = (30, 48, 80)
 GOLD = (255, 214, 96)
 
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -58,10 +58,12 @@ _CUM = np.cumsum([0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31])
 FONT_NAMES = "dejavusans,segoeui,arial,helvetica,liberationsans"
 
 CATEGORIES = [
-    ("TRANSMISSION", ["airborne_1", "airborne_2", "waterborne_1", "waterborne_2", "transmission_boost"]),
-    ("OVERLAND", ["overland_1", "overland_2", "reservoir_host"]),
-    ("ADAPTATION", ["climate_tolerance_1", "climate_tolerance_2", "rapid_onset", "hardy_host"]),
-    ("SEVERITY", ["mild_course", "severity_1", "severity_2"]),
+    ("TRANSMISSION", ["airborne_1", "airborne_2", "waterborne_1", "waterborne_2", "contact_spread",
+                      "surface_survival", "transmission_boost"]),
+    ("OVERLAND", ["overland_1", "overland_2", "vector_transmission", "reservoir_host"]),
+    ("SYMPTOMS", ["coughing", "sneezing", "fever", "nausea", "rash", "fatigue"]),
+    ("SEVERITY", ["mild_course", "severity_1", "inflammation", "pneumonia", "dehydration", "severity_2", "organ_stress"]),
+    ("ADAPTATION", ["climate_tolerance_1", "climate_tolerance_2", "rapid_onset", "hardy_host", "persistent_carriage"]),
 ]
 EFFECT_NAMES = {"respiratory": "air spread", "oral": "water spread", "land": "land spread", "infectious": "infectious days",
                 "incubation": "incubation", "lethality": "deadliness", "transmissibility": "spread",
@@ -120,7 +122,7 @@ def make_screen():
         dw, dh = pygame.display.get_desktop_sizes()[0]
     except Exception:                                   # noqa: BLE001
         dw, dh = 1366, 768
-    k = min(0.70 * dw / W, 0.75 * dh / H, 1.0)
+    k = min(0.92 * dw / W, 0.84 * dh / H, 1.0)
     size = (max(640, int(W * k)), max(360, int(H * k)))
     try:
         _WINDOW = pygame.display.set_mode(size, pygame.RESIZABLE)
@@ -187,8 +189,8 @@ class Viewer:
         self.want_menu = False
         self.clock = pygame.time.Clock()
         mk = lambda n, b=False: pygame.font.SysFont(FONT_NAMES, n, bold=b)
-        self.f_s, self.f_m, self.f_l, self.f_xl, self.f_xxl = mk(13), mk(16), mk(21, True), mk(32, True), mk(46, True)
-        self.f_b = mk(15, True)
+        self.f_s, self.f_m, self.f_l, self.f_xl, self.f_xxl = mk(15), mk(17), mk(22, True), mk(32, True), mk(46, True)
+        self.f_b = mk(16, True)
 
         self.disease = disease
         self.rng = np.random.default_rng(seed)
@@ -222,7 +224,9 @@ class Viewer:
         self.ai_show_evolve = True
         self.target = None
         self.paused = False
-        self.speed_i = 1
+        self.speed_i = 2                                    # 2 days per second
+        self.window = None          # the decision interval being played one day at a time
+        self.show_ai = False
         self.accum = 0.0
         self.anim = None            # the AI's evolve screen sequence
         self.phase = "choose"
@@ -391,6 +395,7 @@ class Viewer:
         self.milestones = {"aware": 0, "cure": 0}
         self.outcome = None
         self.accum = 0.0
+        self.window = None
         self.fc_hits = [0, 0]
         self.forecast, self.arrival_rank = {}, {}
         self._record()
@@ -418,6 +423,12 @@ class Viewer:
         self.hist.append((w.day, w.cum_infections.sum() / e._pop_total, (w.E.sum() + w.I.sum()) / e._pop_total,
                           e.awareness, e.response, e.cure))
 
+    def _announce_director(self):
+        e = self.env
+        for day, text in e.defender_events:
+            self._note(f"Day {day}: AUTHORITIES {text}", BLUE)
+        e.defender_events = []
+
     def _after_step(self):
         e, w = self.env, self.env.world
         self._record()
@@ -435,9 +446,6 @@ class Viewer:
                                GREEN if ok else AMBER)
                 else:
                     self._note(f"Day {w.day}: {self.disease} reaches {e.cities[i].name}", RED)
-        for day, text in e.defender_events:
-            self._note(f"Day {day}: AUTHORITIES {text}", BLUE)
-        e.defender_events = []
         self._refresh_paths()
         for key, val, label in (("aware", e.awareness, "Authorities alerted"), ("cure", e.cure, "Cure research")):
             while self.milestones[key] < 3 and val >= 0.25 * (self.milestones[key] + 1):
@@ -479,6 +487,22 @@ class Viewer:
             return
         self._commit(a)
 
+    def tick_day(self):
+        """Advance the game by one day (a new decision interval starts every 7 days)."""
+        if self.window is None:
+            self.step_once()
+            if self.window is None:
+                return
+        e, wd = self.env, self.window
+        term = e.sim_day(wd["ctx"])
+        wd["left"] -= 1
+        self._after_step()
+        if term or wd["left"] <= 0:
+            self.window = None
+            self.obs, _, term, trunc, _ = e._advance_end(wd["ctx"], term)
+            if term or trunc:
+                self._finish(term)
+
     def _commit(self, a):
         e = self.env
         price, refund, day = e.prices(), e.refunds(), e.world.day
@@ -489,10 +513,9 @@ class Viewer:
         elif a > self.T:
             i = a - 1 - self.T
             self._note(f"Day {day}: {who} devolve{'s' if who == 'AI' else ''}: {pretty(e.traits[i].name)} (+{refund[i]})", AMBER)
-        self.obs, _, term, trunc, _ = e.step(a)
-        self._after_step()
-        if term or trunc:
-            self._finish(term)
+        ctx = e.step_begin(a)
+        self.window = dict(ctx=ctx, left=e.days_per_step)
+        self._announce_director()
 
     def player_click_trait(self, i):
         e = self.env
@@ -533,7 +556,7 @@ class Viewer:
         self.accum += dt * SPEEDS[self.speed_i]
         while self.accum >= 1.0 and self.phase == "play":
             self.accum -= 1.0
-            self.step_once()
+            self.tick_day()
 
     # ------------------------------------------------------------------ input
 
@@ -541,7 +564,9 @@ class Viewer:
         if key == "pause":
             self.paused = not self.paused
         elif key == "step" and self.phase == "play":
-            self.step_once()
+            self.tick_day()
+        elif key == "cureai":
+            self.show_ai = not self.show_ai
         elif key == "slower":
             self.speed_i = max(self.speed_i - 1, 0)
         elif key == "faster":
@@ -612,6 +637,8 @@ class Viewer:
                 self.paused = not self.paused
             elif k == pygame.K_e:
                 self._do("evolve_close" if self.phase == "evolve" else "evolve")
+            elif k == pygame.K_c:
+                self._do("cureai")
             elif k == pygame.K_n:
                 self._do("step")
             elif k == pygame.K_r:
@@ -872,7 +899,7 @@ class Viewer:
     def draw_top(self):
         e, w = self.env, self.env.world
         choosing = self.phase == "choose"
-        pygame.draw.rect(self.screen, (6, 10, 20), (0, 0, W, TOP))
+        pygame.draw.rect(self.screen, (16, 28, 52), (0, 0, W, TOP))
         pygame.draw.line(self.screen, FAINT, (0, TOP), (W, TOP))
         self.text(self.disease.upper(), (16, 5), self.f_l, TEXT)
         if not choosing:
@@ -882,33 +909,33 @@ class Viewer:
                     ("EVER INFECTED", "0%" if choosing else f"{w.cum_infections.sum() / e._pop_total:.0%}", AMBER),
                     ("CITIES", f"0/{e.n}" if choosing else f"{int((w.cum_infections > 0).sum())}/{e.n}", GREEN)]
         for k, (lab, val, col) in enumerate(counters):
-            x = 250 + k * 135
+            x = 250 + k * 125
             self.text(lab, (x, 6), self.f_s, FAINT)
             self.text(val, (x, 22), self.f_l, col)
-        speed = "paused" if self.paused else f"{SPEEDS[self.speed_i]:g}x"
-        defs = [("Resume" if self.paused else "Pause", "pause", self.paused, False), ("Step", "step", False, self.phase != "play"),
+        speed = "paused" if self.paused else f"{SPEEDS[self.speed_i]:g} d/s"
+        defs = [("Resume" if self.paused else "Pause", "pause", self.paused, False), ("+1 day", "step", False, self.phase != "play"),
                 ("Slower", "slower", False, False), (speed, "noop", False, True), ("Faster", "faster", False, False),
                 ("Routes", "routes", self.show_routes, False), ("Forecast", "forecast", self.forecast_on, False),
-                ("World", "world", self.show_world, False), ("Graph", "graph", self.show_graph, False),
+                ("World", "world", self.show_world, False), ("Cure AI", "cureai", self.show_ai, False), ("Graph", "graph", self.show_graph, False),
                 (f"Plays: {'AI' if self.plague_mode == 'AI' else 'You'}", "mode", False, self.plague_model is None),
                 ("Reset", "reset", False, False), ("Menu", "menu", False, False)]
-        x = 796
+        x = 748
         for label, key, on, dis in defs:
-            wd = 48 if key == "noop" else (80 if key == "mode" else 62)
+            wd = 80 if key == "mode" else (66 if key in ("cureai", "forecast") else 58)
             self.button((x, 10, wd, 32), label, key, on, dis)
-            x += wd + 4
+            x += wd + 3
 
     def draw_bottom(self):
         e = self.env
         w_ = e.world
         y0 = H - BOT
-        pygame.draw.rect(self.screen, (6, 10, 20), (0, y0, W, BOT))
+        pygame.draw.rect(self.screen, (16, 28, 52), (0, y0, W, BOT))
         pygame.draw.line(self.screen, FAINT, (0, y0), (W, y0))
         can = self.phase in ("play", "over", "evolve") and self.plague_mode == "YOU"
         affordable = bool(e.action_masks()[1:1 + self.T].any()) if self.phase != "choose" else False
         r = pygame.Rect(18, y0 + 14, 250, 72)
         glow = 3 + int(2 * abs(math.sin(self.t * 4))) if (can and affordable) else 1
-        pygame.draw.rect(self.screen, (28, 70, 48) if can else (26, 32, 46), r, border_radius=10)
+        pygame.draw.rect(self.screen, (28, 70, 48) if can else (44, 58, 86), r, border_radius=10)
         pygame.draw.rect(self.screen, GREEN if (can and affordable) else FAINT, r, glow, border_radius=10)
         self.text("EVOLVE  [E]" if self.plague_mode == "YOU" else "AI EVOLVES", (r.centerx, r.y + 8), self.f_l, TEXT, "tc")
         self.text(f"{e.points:.0f} DNA points" if self.phase != "choose" else "-", (r.centerx, r.y + 40), self.f_l, GREEN, "tc")
@@ -922,7 +949,7 @@ class Viewer:
         self.text(f"awareness comes from  infected {infected_pct:.1%}  x  severity {e.severity():.2f}      traits {int(e.unlocked.sum())}/{self.T}",
                   (mx, y0 + 78), self.f_s, DIM)
         card = pygame.Rect(900, y0 + 10, W - 916, BOT - 20)
-        self.veil(card, (16, 26, 46), 255, 8, (50, 80, 130))
+        self.veil(card, (30, 48, 84), 255, 8, (90, 130, 190))
         self.text(f"CURE DIRECTOR  ({self.status_director})", (card.x + 12, card.y + 4), self.f_b, BLUE)
         dots = lambda n, m: "".join("#" if k < n else "-" for k in range(m))
         self.text(f"funds {e.funds:4.0f}    research [{dots(e.research_level, e.MAX_RESEARCH)}]    "
@@ -930,9 +957,12 @@ class Viewer:
         closed = int((e.world.air_open == 0).sum()), int((e.world.sea_open == 0).sum())
         self.text(f"closed airports {closed[0]}   closed ports {closed[1]}   (red X = airport, blue X = port)",
                   (card.x + 12, card.y + 44), self.f_s, DIM)
-        last = [m for _, m, c in self.feed if "AUTHORITIES" in m]
-        self.text(last[-1].split("AUTHORITIES ", 1)[1] if last else "waiting for the outbreak to be noticed...",
-                  (card.x + 12, card.y + 61), self.f_s, DIM)
+        hist = getattr(e, "defender_history", [])
+        if hist:
+            d_, nm, why = hist[-1]
+            self.text(f"last move: {nm}  -  {why}", (card.x + 12, card.y + 61), self.f_s, GOLD if nm != "wait" else DIM)
+        else:
+            self.text("waiting for the outbreak to be noticed...  (press C for the Cure AI panel)", (card.x + 12, card.y + 61), self.f_s, DIM)
 
     def draw_feed(self):
         now = time.time()
@@ -942,7 +972,7 @@ class Viewer:
             surf = self.f_m.render(msg, True, col)
             surf.set_alpha(a)
             bg = pygame.Surface((surf.get_width() + 16, surf.get_height() + 6), pygame.SRCALPHA)
-            bg.fill((6, 10, 20, int(a * 0.75)))
+            bg.fill((14, 24, 46, int(a * 0.85)))
             y = TOP + 12 + k * 28
             self.screen.blit(bg, (W - bg.get_width() - 12, y))
             self.screen.blit(surf, (W - surf.get_width() - 20, y + 3))
@@ -1015,10 +1045,10 @@ class Viewer:
         ai = self.phase == "ai_evolve"
         self.hits = []
         veil = pygame.Surface((W, H), pygame.SRCALPHA)
-        veil.fill((4, 8, 16, 225))
+        veil.fill((10, 18, 34, 205))
         self.screen.blit(veil, (0, 0))
-        panel = pygame.Rect(120, 70, W - 240, H - 140)
-        self.veil(panel, (12, 20, 36), 250, 14, FAINT)
+        panel = pygame.Rect(50, 18, W - 100, H - 36)
+        self.veil(panel, (26, 42, 72), 250, 14, FAINT)
         title = "THE AI IS EVOLVING THE DISEASE" if ai else "EVOLVE  -  the game is paused"
         self.text(title, (panel.x + 24, panel.y + 16), self.f_xl, GOLD if ai else TEXT)
         self.text(f"{e.points:.0f} DNA points", (panel.right - 24, panel.y + 22), self.f_xl, GREEN, "tr")
@@ -1028,24 +1058,24 @@ class Viewer:
         if ai and self.anim:
             a = self.anim["action"]
             pick = (a - 1) if a <= self.T else (a - 1 - self.T)
-        cw, ch, gap = (panel.w - 48 - 3 * 18) // 4, 112, 6
+        cw, ch, gap = (panel.w - 48 - 4 * 14) // 5, 96, 5
         idx = {t.name: i for i, t in enumerate(e.traits)}
         for ci, (cat, names) in enumerate(CATEGORIES):
-            cx = panel.x + 24 + ci * (cw + 18)
-            self.text(cat, (cx, panel.y + 80), self.f_b, DIM)
+            cx = panel.x + 24 + ci * (cw + 14)
+            self.text(cat, (cx, panel.y + 62), self.f_b, DIM)
             for k, nm in enumerate(names):
                 i = idx[nm]
                 t = e.traits[i]
-                rect = pygame.Rect(cx, panel.y + 104 + k * (ch + gap), cw, ch)
+                rect = pygame.Rect(cx, panel.y + 86 + k * (ch + gap), cw, ch)
                 owned = bool(e.unlocked[i])
                 missing = [p_ for p_ in t.requires if not e.unlocked[e._trait_idx[p_]]]
                 buyable, sellable = bool(mask[1 + i]), bool(mask[1 + self.T + i])
                 if owned:
                     fill, edge = (24, 66, 44), GREEN
                 elif buyable:
-                    fill, edge = (26, 42, 70), BLUE
+                    fill, edge = (40, 64, 108), BLUE
                 else:
-                    fill, edge = (18, 24, 38), FAINT
+                    fill, edge = (36, 50, 78), FAINT
                 hover = rect.collidepoint(self.mouse) and not ai
                 pygame.draw.rect(self.screen, tuple(min(255, c + 10) for c in fill) if hover else fill, rect, border_radius=10)
                 pygame.draw.rect(self.screen, edge, rect, 2 if (owned or buyable) else 1, border_radius=10)
@@ -1054,13 +1084,13 @@ class Viewer:
                     pygame.draw.rect(self.screen, GOLD, rect.inflate(grow, grow), 4, border_radius=14)
                     if self.anim and self.anim.get("committed"):
                         self.text("DONE", (rect.centerx, rect.y - 14), self.f_b, GOLD, "tc")
-                self.text(pretty(t.name), (rect.x + 12, rect.y + 8), self.f_l, TEXT if (owned or buyable) else DIM)
-                self.text(f"T{t.tier}", (rect.right - 12, rect.y + 12), self.f_s, FAINT, "tr")
-                for li, line in enumerate(wrap_text(self.f_s, t.description, cw - 24)[:2]):
-                    self.text(line, (rect.x + 12, rect.y + 36 + li * 15), self.f_s, DIM)
+                self.text(pretty(t.name), (rect.x + 10, rect.y + 5), self.f_b, TEXT if (owned or buyable) else DIM)
+                self.text(f"T{t.tier}", (rect.right - 10, rect.y + 7), self.f_s, FAINT, "tr")
+                for li, line in enumerate(wrap_text(self.f_s, t.description, cw - 20)[:2]):
+                    self.text(line, (rect.x + 10, rect.y + 25 + li * 15), self.f_s, DIM)
                 fx = "  ".join(f"{EFFECT_NAMES.get(k, k)} " + (f"+{v:g}" if k == "heat_tolerance" else f"x{v:g}")
                                for k, v in t.effects.items())
-                self.text(fx, (rect.x + 12, rect.y + 68), self.f_s, (150, 170, 210))
+                self.text(fx, (rect.x + 10, rect.y + 59), self.f_s, (170, 190, 230))
                 if owned:
                     status, scol = ((f"EVOLVED  devolve +{refund[i]}" if sellable else "EVOLVED  (needed by another)"), GREEN)
                 elif buyable:
@@ -1069,7 +1099,7 @@ class Viewer:
                     status, scol = "needs " + pretty(missing[0]), FAINT
                 else:
                     status, scol = f"cost {price[i]}  (not enough points)", (190, 130, 80)
-                self.text(status, (rect.x + 12, rect.bottom - 24), self.f_b, scol)
+                self.text(status, (rect.x + 10, rect.bottom - 21), self.f_s, scol)
                 if not ai:
                     self.hits.append((rect, f"trait:{i}"))
         if ai:
@@ -1094,6 +1124,49 @@ class Viewer:
         self.button((W // 2 - 190, box.y + 190, 180, 44), "Play again", "reset", font=self.f_m, accent=GREEN)
         self.button((W // 2 + 10, box.y + 190, 180, 44), "Next disease", "disease", font=self.f_m)
 
+    def draw_ai_panel(self):
+        """What the cure AI is trained to do, plus every move it has made against the disease."""
+        e = self.env
+        r = pygame.Rect(W - 520, TOP + 196, 504, H - BOT - TOP - 206)
+        self.veil(r, (22, 38, 70), 245, 12, (90, 130, 190))
+        x, y = r.x + 16, r.y + 10
+        self.text("THE CURE AI  -  what it is trained to do", (x, y), self.f_b, BLUE)
+        y += 28
+        notes = [
+            ("Goal", "Finish the cure and keep people alive. It is a second reinforcement-learning agent (MaskablePPO) "
+                     "that was trained against the disease AI."),
+            ("Reward", "The opposite of the disease AI's reward: every infection, death and newly reached city costs it, "
+                       "and it gets a bonus when the cure completes."),
+            ("Moves", "Once a week it picks one: wait, fund research, boost surveillance, hygiene campaign, "
+                      "or close / reopen one airport or port. Closures cost upkeep, so it must choose where."),
+            ("Sees", "Only the cases it has detected in each city (surveillance helps), awareness, funds, "
+                     "cure progress and its own closures. Not your traits."),
+        ]
+        for head, body in notes:
+            self.text(head, (x, y), self.f_s, GOLD)
+            for li, line in enumerate(wrap_text(self.f_s, body, r.w - 90)):
+                self.text(line, (x + 62, y + li * 15), self.f_s, TEXT)
+                y_end = y + (li + 1) * 15
+            y = y_end + 6
+        y += 2
+        pygame.draw.line(self.screen, FAINT, (x, y), (r.right - 16, y))
+        y += 8
+        self.text("ITS MOVES SO FAR  (newest first)", (x, y), self.f_b, BLUE)
+        y += 26
+        hist = list(getattr(e, "defender_history", []))[::-1]
+        if not hist:
+            self.text("Nothing yet: it is waiting for the outbreak to be detected.", (x, y), self.f_s, DIM)
+        for day, name, why in hist:
+            if y > r.bottom - 36:
+                break
+            act = name != "wait"
+            self.text(f"day {day}", (x, y), self.f_s, DIM)
+            self.text(name, (x + 62, y), self.f_b if act else self.f_s, GOLD if act else DIM)
+            lines = wrap_text(self.f_s, why, r.w - 90)[:2]
+            for li, line in enumerate(lines):
+                self.text(line, (x + 62, y + 18 + li * 15), self.f_s, TEXT if act else FAINT)
+            y += 22 + 15 * len(lines) + 6
+
     def draw(self, t=None):
         self.hits = []
         self.screen.fill(BG)
@@ -1107,6 +1180,8 @@ class Viewer:
             self.draw_choose()
         if self.show_world:
             self.draw_world_panel()
+        if self.show_ai:
+            self.draw_ai_panel()
         self.draw_outcome()
         if self.phase in ("evolve", "ai_evolve"):
             self.draw_evolve()

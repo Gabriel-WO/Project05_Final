@@ -203,6 +203,7 @@ class OutbreakEnv(gym.Env):
         if mode == "policy" and self.defender_policy is None:
             mode = "scripted"
         self._def_mode = mode
+        self.defender_history = []         # every director decision (incl. waiting) with its reason, for the viewer
         self.defender_events = []          # (day, text) of the director's actions, for the viewer's news feed
         self.origin_city = start_city
         self._recompute_modifiers()
@@ -210,6 +211,19 @@ class OutbreakEnv(gym.Env):
         return self._obs(), self._info()
 
     def step(self, action: int):
+        ctx = self.step_begin(action)
+        return self._advance_run(ctx)
+
+    def _advance_run(self, ctx: dict):
+        terminated = False
+        for _ in range(self.days_per_step):
+            terminated = self.sim_day(ctx)
+            if terminated:
+                break
+        return self._advance_end(ctx, terminated)
+
+    def step_begin(self, action: int) -> dict:
+        """Apply the plague's choice and the director's move; the caller then plays the days (see sim_day)."""
         action = int(action)
         reward = 0.0
         illegal = False
@@ -225,44 +239,55 @@ class OutbreakEnv(gym.Env):
                 reward -= self.w["illegal"]
 
         self._defender_turn()
-        return self._advance(reward, illegal)
+        return self._advance_begin(reward, illegal)
 
     def _advance(self, reward: float, illegal: bool):
         """Simulate one decision interval (days_per_step days) and score it for the plague side."""
-        w = self.world
-        cum0 = w.cum_infections.sum()
-        dead0 = w.D.sum()
-        reached0 = (w.cum_infections > 0).sum()
-        response0 = self.response
+        ctx = self._advance_begin(reward, illegal)
         terminated = False
-
         for _ in range(self.days_per_step):
-            self._apply_response()
-            before = w.cum_infections.copy()
-            w.step(1)
-            self._update_government()
-            self._update_funds()
-            self._earn_points(before)
-            if (w.E.sum() + w.I.sum()) == 0:
-                # dying out early is a failure; burning out after infecting
-                # nearly everyone is not, so scale by what was missed
-                missed = 1.0 - w.cum_infections.sum() / self._pop_total
-                reward -= self.w["extinct"] * missed
-                terminated = True
+            terminated = self.sim_day(ctx)
+            if terminated:
                 break
-            if self.cure >= 1.0:
-                reward -= self.w["cured"]
-                terminated = True
-                break
+        return self._advance_end(ctx, terminated)
 
-        reward += self.w["infection"] * (w.cum_infections.sum() - cum0) / self._pop_total
-        reward += self.w["death"] * (w.D.sum() - dead0) / self._pop_total
-        reward += self.w["reach"] * ((w.cum_infections > 0).sum() - reached0) / self.n
-        reward -= self.w["response"] * max(0.0, self.response - response0)
+    # The three pieces below let the viewer play a decision interval one day at a time.
+    def _advance_begin(self, reward: float, illegal: bool) -> dict:
+        w = self.world
+        return dict(reward=reward, illegal=illegal, cum0=w.cum_infections.sum(), dead0=w.D.sum(),
+                    reached0=(w.cum_infections > 0).sum(), response0=self.response)
+
+    def sim_day(self, ctx: dict) -> bool:
+        """Advance exactly one day. Returns True if the episode ended (extinct or cured)."""
+        w = self.world
+        self._apply_response()
+        before = w.cum_infections.copy()
+        w.step(1)
+        self._update_government()
+        self._update_funds()
+        self._earn_points(before)
+        if (w.E.sum() + w.I.sum()) == 0:
+            # dying out early is a failure; burning out after infecting
+            # nearly everyone is not, so scale by what was missed
+            missed = 1.0 - w.cum_infections.sum() / self._pop_total
+            ctx["reward"] -= self.w["extinct"] * missed
+            return True
+        if self.cure >= 1.0:
+            ctx["reward"] -= self.w["cured"]
+            return True
+        return False
+
+    def _advance_end(self, ctx: dict, terminated: bool):
+        w = self.world
+        reward = ctx["reward"]
+        reward += self.w["infection"] * (w.cum_infections.sum() - ctx["cum0"]) / self._pop_total
+        reward += self.w["death"] * (w.D.sum() - ctx["dead0"]) / self._pop_total
+        reward += self.w["reach"] * ((w.cum_infections > 0).sum() - ctx["reached0"]) / self.n
+        reward -= self.w["response"] * max(0.0, self.response - ctx["response0"])
 
         truncated = (not terminated) and w.day >= self.max_days
         info = self._info()
-        info["illegal_action"] = illegal
+        info["illegal_action"] = ctx["illegal"]
 
         if self.render_mode == "human":
             self.render()
@@ -431,8 +456,34 @@ class OutbreakEnv(gym.Env):
             if self.np_random.random() < 0.3:
                 a = int(self.np_random.choice(np.flatnonzero(mask)))
         name = self.defender_action_name(a)
+        why = self.defender_why(a)
         if self.apply_defender(a) and a != 0:
             self.defender_events.append((self.world.day, name))
+        self.defender_history.append((self.world.day, name if a else "wait", why))
+        del self.defender_history[:-40]
+
+    def defender_why(self, a: int) -> str:
+        """A short plain-language reason for a director move (for display only)."""
+        seen = self.detected()
+        top = int(np.argmax(seen)) if seen.max() > 0 else -1
+        n = self.n
+        if a == 0:
+            if seen.max() == 0:
+                return "no outbreak detected yet"
+            if self.funds < 5:
+                return f"saving funds ({self.funds:.0f} available)"
+            return "holding funds for a better moment"
+        if a == 1:
+            return f"cure progress {self.cure:.0%}; more research speeds it up"
+        if a == 2:
+            return f"only {int((seen > 0).sum())} of {n} cities visible to it; spots outbreaks earlier"
+        if a == 3:
+            return f"{(self.world.I.sum() / self._pop_total):.1%} of people infected; lowers spread everywhere"
+        i = (a - 4) if a < 4 + n else (a - 4 - n)
+        c = self.cities[i].name
+        if (self.world.air_open if a < 4 + n else self.world.sea_open)[i] == 0:
+            return f"{c} is no longer a hot spot"
+        return f"{c}: {seen[i]:.2%} infected, cutting its links slows the spread"
 
     def _update_funds(self) -> None:
         """Daily: public concern funds the response; each closed airport / port costs upkeep."""

@@ -24,7 +24,7 @@ Land travel is not modeled yet. Errors are written to `error.log`.
 ## Files
 `play.py` launcher, `viewer.py` game screen, `env.py` plague-side Gymnasium env (+ the director's rules), `defender_env.py` the cure
 director's env, `simulator.py` epidemic model, `pathfinding.py` route search, `origin.py` start-city advisor (ridge regression),
-`gene_traits.py` the 15 traits, `train.py` training, `build_network.py` builds `data/network.json` from `data/raw/`.
+`gene_traits.py` the 29 traits, `train.py` training, `build_network.py` builds `data/network.json` from `data/raw/`.
 Note: the traits file is `gene_traits.py` because a PyPI package named `traits` can shadow a file called `traits.py`.
 
 ## What changed in this version
@@ -36,3 +36,10 @@ Note: the traits file is `gene_traits.py` because a PyPI package named `traits` 
 - Awareness = f(share infected, severity). Traits only change infectivity and severity.
 
 Delete your old `models/*.zip` before running: the observation size changed, so use the new zips.
+
+## Latest changes
+- 14 new cheap traits: symptoms (coughing, sneezing, fever, nausea, rash, fatigue, inflammation, pneumonia, dehydration, organ stress) and extra spread routes. They only change infectivity and severity. Prices run from 6 to about 51 with everything owned.
+- Game speed is in days per second (default 2, range 0.5-16). The AI still decides once a week.
+- Brighter theme, larger text, a bigger default window.
+- **Cure AI panel** (key C): goal, reward, moves, what it can see, and a log of every move with a reason.
+- Retrain after replacing files (Menu > Train), or use the included models.
