@@ -79,6 +79,7 @@ def collect(plague_model, episodes: int = 6, seed: int = 4242, progress=None) ->
 
 
 def _design(feats: dict, diseases: list[str], mu=None, sd=None):
+    """Build the ridge-regression design matrix (features plus a bias column)."""
     X = np.vstack([feats[d] for d in diseases])
     if mu is None:
         mu, sd = X.mean(0), X.std(0) + 1e-9
@@ -88,6 +89,7 @@ def _design(feats: dict, diseases: list[str], mu=None, sd=None):
 
 
 def fit(returns: dict, ridge: float = 1.0) -> dict:
+    """Fit the ridge model and report leave-one-city-out cross-validation."""
     diseases = list(DISEASES)
     feats = {d: features(d) for d in diseases}
     X, mu, sd = _design(feats, diseases)
@@ -114,11 +116,13 @@ def fit(returns: dict, ridge: float = 1.0) -> dict:
 
 
 def save(model: dict, path: str = MODEL_FILE) -> None:
+    """Save the fitted start-city model to JSON."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     json.dump(model, open(path, "w"), indent=1)
 
 
 def load(path: str = MODEL_FILE) -> dict | None:
+    """Load the fitted start-city model from JSON."""
     return json.load(open(path)) if os.path.exists(path) else None
 
 
@@ -138,6 +142,7 @@ def rank(disease: str, model: dict | None = None, env: OutbreakEnv | None = None
 
 
 def main():
+    """Collect rollouts, fit the start-city advisor and print its quality."""
     from sb3_contrib import MaskablePPO
     from train import PLAGUE_PATH
     model = MaskablePPO.load(PLAGUE_PATH)

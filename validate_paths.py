@@ -21,6 +21,7 @@ DAYS, RUNS = 150, 40
 
 
 def run(disease, kind, hop_penalty):
+    """Run the route checks and print the results."""
     net, cities = load_network(), demo_cities()
     names = [c.name for c in cities]
     n = len(cities)

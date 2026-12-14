@@ -66,6 +66,7 @@ _CITY_ROWS = [
 
 
 def demo_cities() -> list[City]:
+    """A small built-in city set used when the network file is missing."""
     return [City(n, la, lo, p, s) for n, la, lo, p, s in _CITY_ROWS]
 
 

@@ -21,6 +21,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Trait:
+    """One purchasable trait: its base price, multiplicative effects, prerequisites and tier."""
     name: str
     cost: int                  # base price, before escalation
     effects: dict

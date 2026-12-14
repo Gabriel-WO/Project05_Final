@@ -35,6 +35,7 @@ AI_PACKAGES = ["torch", "sb3-contrib"]
 # --------------------------------------------------------------------------
 
 def _have(module: str) -> bool:
+    """True if a Python package can be imported."""
     return importlib.util.find_spec(module) is not None
 
 
@@ -88,14 +89,14 @@ bootstrap()
 import pygame                                           # noqa: E402
 
 from presets import DISEASES, load_network              # noqa: E402
-from viewer import (AMBER, BG, BLUE, DIM, FAINT, FONT_NAMES, GREEN, H, RED, TEXT, W,   # noqa: E402
+from viewer import (AMBER, BG, BLUE, DIM, FAINT, FONT_NAMES, GOLD, GREEN, H, RED, TEXT, W,   # noqa: E402
                     Viewer, make_screen, present, to_canvas_event, wrap_text)
 import gfx  # noqa: E402
 
 PLAGUE_ZIP = os.path.join(HERE, "models", "plague_agent.zip")
 DIRECTOR_ZIP = os.path.join(HERE, "models", "cure_director.zip")
 SOURCES_MD = os.path.join(HERE, "SOURCES.md")
-PANEL = (22, 50, 108)
+PANEL = (18, 44, 76)
 
 ABOUT = """# What this project is
 A Plague Inc.-style game whose opponents are trained with machine learning. Two AI agents play against each other on a real air and shipping network: a PLAGUE AGENT that decides which traits to evolve and when, and a CURE DIRECTOR that decides how to fund research, raise surveillance, and close airports and ports. You can play the plague yourself against the cure director, or change the world and the director's strength to make the plague agent's job harder.
@@ -122,22 +123,27 @@ Populations, sanitation and disease parameters are still placeholders until cite
 # --------------------------------------------------------------------------
 
 class Btn:
+    """A clickable menu button."""
     def __init__(self, rect, label, key, enabled=True, selected=False):
+        """Create the button from a rectangle, label and action key."""
         self.rect, self.label, self.key = pygame.Rect(rect), label, key
         self.enabled, self.selected = enabled, selected
 
 
 def draw_btn(screen, font, b: Btn, mouse):
+    """Draw a menu button."""
     hover = b.enabled and b.rect.collidepoint(mouse)
-    fill = (50, 112, 205) if b.selected else ((44, 84, 156) if hover else (30, 60, 120))
-    gfx.rect(screen, fill, b.rect, border_radius=8)
-    gfx.rect(screen, BLUE if (hover or b.selected) else FAINT, b.rect, 2 if b.selected else 1, border_radius=8)
+    fill = (46, 128, 190) if b.selected else ((42, 94, 144) if hover else (30, 68, 110))
+    if not b.enabled:
+        fill = (22, 44, 70)
+    gfx.rect(screen, fill, b.rect, border_radius=10)
     surf = font.render(b.label, True, TEXT if b.enabled else FAINT)
     r = surf.get_rect(center=(int(b.rect.centerx * gfx.SC), int(b.rect.centery * gfx.SC)))
     screen.blit(surf, r)
 
 
 def wrap(font, text, width):
+    """Wrap text to a pixel width."""
     lines = []
     for para in text.split("\n"):
         if not para.strip():
@@ -162,6 +168,7 @@ class BackgroundJob:
     """A worker thread with a log and progress the UI can read without blocking."""
 
     def __init__(self):
+        """Create a background job that reports progress and can be stopped."""
         self.log: list[str] = []
         self.progress: dict = {}
         self.stop = False
@@ -172,7 +179,9 @@ class BackgroundJob:
         self.thread: threading.Thread | None = None
 
     def start(self, target):
+        """Start the job in a worker thread."""
         def run():
+            """Run the job's work function and record success or failure."""
             try:
                 self.ok = bool(target(self))
             except Exception as exc:                    # noqa: BLE001
@@ -187,7 +196,7 @@ class BackgroundJob:
 def ai_status():
     """(usable, one-line status). Does not import torch (that takes seconds)."""
     if not (_have("torch") and _have("sb3_contrib")):
-        return False, "AI needs PyTorch + sb3-contrib: use 'Install AI support'"
+        return False, "AI needs PyTorch + sb3-contrib: install the packages in requirements.txt"
     if not os.path.exists(PLAGUE_ZIP):
         return False, "no trained agents yet: use 'Train the AIs'"
     director = "trained cure director" if os.path.exists(DIRECTOR_ZIP) else "scripted cure director (train one)"
@@ -199,7 +208,9 @@ def ai_status():
 # --------------------------------------------------------------------------
 
 class App:
+    """The menu application: menu, training, documents and the game window."""
     def __init__(self):
+        """Open the window, load saved models and show the menu."""
         make_screen()
         pygame.display.set_caption("Outbreak sim")
         self.clock = pygame.time.Clock()
@@ -222,6 +233,7 @@ class App:
     # ---------------------------------------------------------------- actions
 
     def click(self, key: str):
+        """React to a menu button."""
         if key.startswith("disease:"):
             self.disease = key.split(":", 1)[1]
         elif key == "who:ai":
@@ -232,13 +244,9 @@ class App:
             self.start_play()
         elif key == "train":
             self.state, self.job, self.message = "train", None, ""
-        elif key == "install":
-            self.state, self.job = "install", None
         elif key == "sources":
             self.open_doc("DATA SOURCES AND CAVEATS", open(SOURCES_MD, encoding="utf-8").read()
                           if os.path.exists(SOURCES_MD) else "SOURCES.md was not found next to play.py.")
-        elif key == "about":
-            self.open_doc("HOW IT WORKS", ABOUT)
         elif key == "quit":
             self.running = False
         elif key == "back":
@@ -255,6 +263,7 @@ class App:
             self.start_install()
 
     def start_play(self):
+        """Open the game viewer with the chosen disease and players."""
         gfx.begin_frame()
         self.screen.fill(BG)
         t = self.f_xl.render("loading...", True, TEXT)
@@ -270,17 +279,68 @@ class App:
             self.state = "menu"
 
     def open_doc(self, title, text):
+        """Show a scrollable text document."""
         text = text.replace("`", "").replace("**", "").replace("<", "").replace(">", "")
-        self.doc_title, self.doc_lines = title, wrap(self.f_m, text, W - 320)
+        self.doc_title, self.doc_lines = title, self._layout_doc(text)
         self.scroll, self.state = 0, "doc"
 
+    def _layout_doc(self, text):
+        """Turn simple markdown into display rows: (text, style, indent). Blank rows give headings room to breathe."""
+        rows, width = [], 1020
+        def gap():
+            if rows and rows[-1][0] != "":
+                rows.append(("", "p", 0))
+        table_head = None
+        merged = []                       # join indented continuation lines onto the bullet / paragraph above
+        for raw in text.replace("*", "").split("\n"):
+            if merged and raw.startswith("  ") and raw.strip() and not raw.lstrip().startswith(("- ", "|")) \
+                    and merged[-1].strip() and not merged[-1].startswith(("#", "|")):
+                merged[-1] += " " + raw.strip()
+            else:
+                merged.append(raw.rstrip())
+        for raw in merged:
+            line = raw.rstrip()
+            if not line.strip():
+                gap()
+                continue
+            if line.startswith("|"):
+                cells = [c.strip() for c in line.strip("|").split("|")]
+                if all(set(c) <= set("-: ") for c in cells):
+                    continue
+                if table_head is None:
+                    table_head = True
+                    gap()
+                    rows.append(("  -  ".join(cells), "h3", 0))
+                else:
+                    rows.append((cells[0], "p", 0))
+                    for ln in wrap(self.f_m, "   ".join(cells[1:]), width - 40):
+                        rows.append((ln, "dim", 40))
+                continue
+            table_head = None
+            if line.startswith("#"):
+                level = len(line) - len(line.lstrip("#"))
+                gap()
+                for ln in wrap(self.f_l, line.lstrip("# ").strip(), width):
+                    rows.append((ln, "h1" if level == 1 else ("h2" if level == 2 else "h3"), 0))
+                rows.append(("", "p", 0))
+            elif line.lstrip().startswith(("- ", "* ")):
+                body = line.lstrip()[2:]
+                for k, ln in enumerate(wrap(self.f_m, body, width - 30)):
+                    rows.append((("-  " if False else "") + ln, "bullet" if k == 0 else "p", 30))
+            else:
+                for ln in wrap(self.f_m, line.strip(), width):
+                    rows.append((ln, "p", 0))
+        return rows
+
     def start_training(self):
+        """Start training both AIs and the start-city advisor in the background."""
         if self.job and not self.job.done:
             return
         total = self.train_steps
         per = max(total // 4, 2000)                         # 2 rounds x (plague + director)
 
         def work(job: BackgroundJob):
+            """Background training job body."""
             import train                                    # imports torch / sb3 (slow, so inside the thread)
             job.log.append("training both agents: plague agent and cure director")
             ok = train.train_agents(per, per, 2, progress=job.progress, should_stop=lambda: job.stop)
@@ -306,10 +366,12 @@ class App:
         self.job.start(work)
 
     def start_install(self):
+        """Start installing the AI packages in the background."""
         if self.job and not self.job.done:
             return
 
         def work(job: BackgroundJob):
+            """Background install job body."""
             cmd = [sys.executable, "-m", "pip", "install", *AI_PACKAGES]
             job.log.append("running: " + " ".join(cmd))
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -327,6 +389,7 @@ class App:
     # ---------------------------------------------------------------- events
 
     def handle_event(self, ev):
+        """Handle one input event for the current screen."""
         if ev.type == pygame.QUIT:
             self.running = False
             return
@@ -356,9 +419,11 @@ class App:
 
     @property
     def screen(self):
+        """The surface everything is drawn on this frame."""
         return gfx.canvas()
 
     def text(self, s, pos, font=None, color=TEXT, anchor="tl"):
+        """Draw text at a design-grid position."""
         surf = (font or self.f_m).render(s, True, color)
         r = surf.get_rect()
         setattr(r, {"tl": "topleft", "tc": "midtop", "tr": "topright", "mc": "center"}[anchor],
@@ -366,10 +431,12 @@ class App:
         self.screen.blit(surf, r)
 
     def draw_buttons(self):
+        """Draw all current buttons."""
         for b in self.buttons:
             draw_btn(self.screen, self.f_m, b, self.mouse)
 
     def draw_menu(self):
+        """Draw the main menu."""
         usable, ai_text = ai_status()
         have_ai_pkgs = _have("torch") and _have("sb3_contrib")
         self.text("OUTBREAK SIM", (120, 60), self.f_xxl)
@@ -379,16 +446,14 @@ class App:
         self.text("WHO PLAYS THE PLAGUE?", (120, 290), self.f_s, FAINT)
         self.buttons = [Btn((120 + k * 148, 214, 140, 46), d.title(), f"disease:{d}", selected=(d == self.disease))
                         for k, d in enumerate(DISEASES)]
-        self.buttons += [Btn((120, 314, 260, 46), "The trained AI", "who:ai", enabled=usable, selected=self.ai_choice and usable),
+        self.buttons += [Btn((120, 314, 260, 46), "AI", "who:ai", enabled=usable, selected=self.ai_choice and usable),
                          Btn((390, 314, 260, 46), "Me", "who:me", selected=not (self.ai_choice and usable))]
         if not usable:
             self.text(ai_text, (122, 368), self.f_s, AMBER)
         self.buttons += [Btn((120, 410, 360, 64), "PLAY", "play"),
                          Btn((120, 494, 360, 46), "Train the AIs", "train", enabled=have_ai_pkgs),
-                         Btn((120, 548, 360, 46), "Install AI support (PyTorch)", "install", enabled=not have_ai_pkgs),
-                         Btn((120, 602, 360, 46), "How it works", "about"),
-                         Btn((120, 656, 360, 46), "Data sources and caveats", "sources"),
-                         Btn((120, 710, 360, 46), "Quit", "quit")]
+                         Btn((120, 548, 360, 46), "Data sources and caveats", "sources"),
+                         Btn((120, 602, 360, 46), "Quit", "quit")]
         self.draw_buttons()
         if self.message:
             self.text(self.message, (120, 780), self.f_s, RED)
@@ -412,13 +477,6 @@ class App:
             ("Travel: real flights (OpenFlights, 2014) + shipping lanes + an assumed overland layer" if net else
              "Travel: simple distance model (data/network.json not found)", GREEN if net else AMBER),
             ("", TEXT),
-            ("HOW A GAME GOES", FAINT),
-            ("1.  Pick where the outbreak starts (click a city, or let the advisor choose).", TEXT),
-            ("2.  Press E to evolve traits. The game pauses while you shop.", TEXT),
-            ("3.  Awareness rises with infected people and severity. The Cure AI then", TEXT),
-            ("     funds research and closes airports and ports. Press C to watch its moves.", TEXT),
-            ("4.  World button: hygiene, travel, season and the Cure AI's strength.", TEXT),
-            ("", TEXT),
             ("KEYS", FAINT),
             ("Space pause   E evolve   N +1 day   Up/Down speed   C Cure AI   W world", DIM),
             ("G graph   L routes   P forecast   M who plays   R restart   Esc menu", DIM),
@@ -427,21 +485,21 @@ class App:
             self.text(s_, (box.x + 24, y + k * 25), self.f_m if c != FAINT else self.f_s, c)
 
     def draw_train(self):
+        """Draw the training progress screen."""
         self.text("TRAIN THE AIs", (120, 60), self.f_xl)
-        self.text("Trains the plague agent and the cure director against each other (2 rounds), then learns the start-city advisor. "
-                  "Times are rough and depend on your computer.", (122, 110), self.f_s, DIM)
+        self.text("Trains the plague AI and the cure AI against each other, then the start-city ranking.", (122, 112), self.f_m, DIM)
         job = self.job
         running = bool(job and not job.done)
         self.buttons = []
         for k, (steps, label) in enumerate(((60_000, "Quick   (60k steps, a few minutes)"), (200_000, "Standard   (200k steps)"),
                                             (480_000, "Thorough   (480k steps, longer)"))):
-            self.buttons.append(Btn((120, 160 + k * 60, 420, 48), label, f"steps:{steps}", enabled=not running,
+            self.buttons.append(Btn((120, 170 + k * 64, 420, 50), label, f"steps:{steps}", enabled=not running,
                                     selected=self.train_steps == steps))
-        self.buttons += [Btn((120, 360, 200, 52), "Start", "train_go", enabled=not running),
-                         Btn((340, 360, 200, 52), "Cancel", "train_cancel", enabled=running),
-                         Btn((120, 430, 420, 48), "Back to menu", "back")]
+        self.buttons += [Btn((120, 394, 200, 52), "Start", "train_go", enabled=not running),
+                         Btn((340, 394, 200, 52), "Cancel", "train_cancel", enabled=running),
+                         Btn((120, 470, 420, 50), "Back to menu", "back")]
         self.draw_buttons()
-        box = pygame.Rect(600, 160, 880, 420)
+        box = pygame.Rect(600, 170, 880, 420)
         gfx.rect(self.screen, PANEL, box, border_radius=10)
         if not job:
             self.text("Press Start. Your current agents are backed up before they are replaced.", (box.x + 24, box.y + 24), self.f_m, DIM)
@@ -449,7 +507,7 @@ class App:
         p = job.progress
         steps, total = p.get("steps", 0), max(p.get("total", 1), 1)
         frac = min(steps / total, 1.0)
-        gfx.rect(self.screen, (40, 72, 134), (box.x + 24, box.y + 28, 830, 26), border_radius=6)
+        gfx.rect(self.screen, (26, 54, 86), (box.x + 24, box.y + 28, 830, 26), border_radius=6)
         gfx.rect(self.screen, BLUE, (box.x + 24, box.y + 28, int(830 * frac), 26), border_radius=6)
         elapsed = time.time() - job.started
         eta = (elapsed / frac - elapsed) if frac > 0.02 and not job.done else 0
@@ -473,6 +531,7 @@ class App:
                 self.text("Cancelled.", (box.x + 24, box.y + 370), self.f_m, AMBER)
 
     def draw_install(self):
+        """Draw the install progress screen."""
         self.text("INSTALL AI SUPPORT", (120, 60), self.f_xl)
         self.text("Installs PyTorch and sb3-contrib with pip (a large download, several hundred MB). Needs an internet connection.",
                   (122, 110), self.f_s, DIM)
@@ -491,21 +550,28 @@ class App:
                 self.text(msg, (box.x + 20, box.bottom - 40), self.f_m, col)
 
     def draw_doc(self):
+        """Draw a text document screen."""
         self.buttons = [Btn((120, 24, 140, 40), "Back", "back")]
         self.draw_buttons()
         self.text(self.doc_title, (290, 28), self.f_l)
-        top, line_h = 90, 24
-        visible = (H - top - 30) // line_h
+        top, line_h = 100, 26
+        visible = (H - top - 40) // line_h
         self.scroll = min(self.scroll, max(0, len(self.doc_lines) - visible))
-        for k, line in enumerate(self.doc_lines[self.scroll:self.scroll + visible]):
-            head = line.startswith("#")
-            self.text(line.lstrip("# ") if head else line, (160, top + k * line_h), self.f_l if head else self.f_m,
-                      AMBER if head else TEXT)
+        x0 = (W - 1020) // 2
+        gfx.rect(self.screen, PANEL, (x0 - 40, top - 20, 1100, H - top - 10), border_radius=12)
+        for k, (line, style, indent) in enumerate(self.doc_lines[self.scroll:self.scroll + visible]):
+            y = top + k * line_h
+            if style == "bullet":
+                gfx.circle(self.screen, AMBER, (x0 + indent - 14, y + 11), 3)
+            font = {"h1": self.f_xl, "h2": self.f_l, "h3": self.f_l}.get(style, self.f_m)
+            color = {"h1": GOLD, "h2": AMBER, "h3": BLUE, "dim": DIM}.get(style, TEXT)
+            self.text(line, (x0 + indent, y), font, color)
         self.text("scroll: mouse wheel, Up/Down, PageUp/PageDown", (W - 40, 34), self.f_s, FAINT, "tr")
 
     # ---------------------------------------------------------------- main loop
 
     def run(self):
+        """Main loop of the menu application."""
         while self.running:
             dt = self.clock.tick(60) / 1000.0
             for ev in pygame.event.get():
@@ -526,6 +592,7 @@ class App:
 
 
 def main():
+    """Entry point: run the app and show any crash in a dialog and error.log."""
     try:
         App().run()
     except Exception:                                     # noqa: BLE001

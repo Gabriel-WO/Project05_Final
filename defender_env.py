@@ -27,6 +27,7 @@ def heuristic_plague(kind: str, seed: int = 0):
     rng = np.random.default_rng(seed)
 
     def cheapest(obs, mask, env):
+        """Heuristic plague policy: always buy the cheapest legal trait."""
         buys = np.flatnonzero(mask[1:1 + env.n_traits]) + 1
         if len(buys) == 0:
             return WAIT
@@ -34,12 +35,14 @@ def heuristic_plague(kind: str, seed: int = 0):
         return int(buys[np.argmin([price[a - 1] for a in buys])])
 
     def rand(obs, mask, env):
+        """Heuristic plague policy: random legal move, or wait half the time."""
         return int(rng.choice(np.flatnonzero(mask))) if rng.random() < 0.5 else WAIT
 
     return cheapest if kind == "cheapest" else rand
 
 
 class DefenderEnv(gym.Env):
+    """Gymnasium environment for the cure AI: it plays the director while a plague policy plays the disease."""
     metadata = {"render_modes": []}
 
     def __init__(self, plague_model=None, **env_kwargs):
@@ -56,9 +59,11 @@ class DefenderEnv(gym.Env):
         self._episode = 0
 
     def action_masks(self) -> np.ndarray:
+        """Boolean mask of legal director moves (required by MaskablePPO)."""
         return self.core.defender_masks()
 
     def reset(self, *, seed=None, options=None):
+        """Start a new game and pick which plague opponent this episode uses."""
         super().reset(seed=seed)
         self._plague_obs, info = self.core.reset(seed=int(self.np_random.integers(0, 2**31 - 1)), options=options)
         self._episode += 1
@@ -68,6 +73,7 @@ class DefenderEnv(gym.Env):
         return self.core.defender_obs(), info
 
     def _plague_action(self) -> int:
+        """Choose the plague's move for this step from the opponent policy (model or heuristic)."""
         obs, mask = self.core._obs(), self.core.action_masks()
         if self._plague_pick == "model":
             a, _ = self.plague_model.predict(obs, action_masks=mask, deterministic=False)
@@ -75,6 +81,7 @@ class DefenderEnv(gym.Env):
         return self._heur[self._plague_pick](obs, mask, self.core)
 
     def step(self, action):
+        """Apply the director's move, let the plague move, and return the director's reward (negative plague reward)."""
         reward = 0.0
         if not self.core.apply_defender(int(action)):
             reward -= 0.01

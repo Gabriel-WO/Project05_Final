@@ -26,6 +26,7 @@ import numpy as np
 
 @dataclass(frozen=True)
 class Disease:
+    """Epidemiological parameters of one disease (R0, incubation, infectious period, fatality, waning...)."""
     name: str
     r0: float                 # basic reproduction number (fully susceptible, neutral conditions)
     incubation_days: float    # mean latent period (E -> I)
@@ -38,14 +39,17 @@ class Disease:
 
     @property
     def sigma(self) -> float:
+        """Rate of leaving the exposed state (1 / incubation days)."""
         return 1.0 / self.incubation_days
 
     @property
     def gamma(self) -> float:
+        """Recovery rate (1 / infectious days)."""
         return 1.0 / self.infectious_days
 
     @property
     def beta0(self) -> float:
+        """Baseline transmission rate (R0 x recovery rate)."""
         return self.r0 * self.gamma
 
 
@@ -67,6 +71,7 @@ class Modifiers:
 
 @dataclass
 class City:
+    """One modelled city: location, population, sanitation, airport and port."""
     name: str
     lat: float
     lon: float
@@ -91,6 +96,7 @@ class Conditions:
 # --------------------------------------------------------------------------
 
 def _haversine_km(lat1, lon1, lat2, lon2) -> np.ndarray:
+    """Great-circle distance in km."""
     r = 6371.0
     p1, p2 = np.radians(lat1), np.radians(lat2)
     dphi = p2 - p1
@@ -126,6 +132,7 @@ def gravity_mixing(cities: list[City], home_fraction: float = 0.95,
 
 
 class World:
+    """The stochastic SEIRD world: cities, mixing layers and daily transitions."""
     def __init__(self, cities: list[City], disease: Disease,
                  conditions: Conditions | None = None,
                  mixing: np.ndarray | None = None, seed: int | None = None,
@@ -165,6 +172,7 @@ class World:
 
     def reset(self, seed: int | None = None, patient_zero: int | None = 0,
               initial_infected: int = 10) -> None:
+        """Reset populations and the clock; no infection yet."""
         if seed is not None:
             self.rng = np.random.default_rng(seed)
         self.day = 0
@@ -186,6 +194,7 @@ class World:
             self.seed_infection(patient_zero, initial_infected)
 
     def seed_infection(self, city: int, count: int) -> None:
+        """Place the first infections in one city."""
         count = int(min(count, self.S[city]))
         self.S[city] -= count
         self.I[city] += count
@@ -207,6 +216,7 @@ class World:
         )
 
     def day_of_year(self) -> int:
+        """Day of the year (0-364), used for seasons."""
         return (self.conditions.start_day + self.day) % 365
 
     def seasonal_factor(self) -> np.ndarray:
@@ -246,11 +256,13 @@ class World:
     # ---- dynamics -------------------------------------------------------
 
     def step(self, days: int = 1) -> dict:
+        """Advance the world by a number of days."""
         for _ in range(days):
             self._step_once()
         return self.snapshot()
 
     def _step_once(self) -> None:
+        """Advance the world by exactly one day."""
         d = self.disease
         N = np.maximum(self.pop - self.D, 1)               # living population
         prevalence = self.I / N                             # I_j / N_j
@@ -301,6 +313,7 @@ class World:
 
     @property
     def sea_eff(self) -> np.ndarray:
+        """Effective sea mixing after closures and government response."""
         return self.sea * np.outer(self.sea_open, self.sea_open)
 
     @property
@@ -350,6 +363,7 @@ class World:
     # ---- observation -----------------------------------------------------
 
     def snapshot(self) -> dict:
+        """Copy of the current state for logging."""
         return {
             "day": self.day,
             "S": self.S.copy(), "E": self.E.copy(), "I": self.I.copy(),
@@ -360,5 +374,6 @@ class World:
         }
 
     def check_conservation(self) -> bool:
+        """Check that people are neither created nor lost."""
         total = self.S + self.E + self.I + self.R + self.D
         return bool(np.all(total == self.pop))

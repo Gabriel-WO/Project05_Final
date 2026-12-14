@@ -45,6 +45,7 @@ def model_policy(model):
 
 
 def make_plague_env(director_model=None):
+    """Build one plague-training environment."""
     env = OutbreakEnv(randomize=True, defender="mixed", allow_selling=True)
     if director_model is not None:
         env.defender_policy = model_policy(director_model)
@@ -52,6 +53,7 @@ def make_plague_env(director_model=None):
 
 
 def make_director_env(plague_model=None):
+    """Build one director-training environment."""
     return ActionMasker(DefenderEnv(plague_model=plague_model), lambda e: e.unwrapped.action_masks())
 
 
@@ -60,10 +62,12 @@ def make_director_env(plague_model=None):
 # --------------------------------------------------------------------------
 
 def always_wait(env, mask):
+    """Baseline policy: never act."""
     return WAIT
 
 
 def make_random_masked(seed):
+    """Baseline policy: random legal action."""
     rng = np.random.default_rng(seed)
     return lambda env, mask: int(rng.choice(np.flatnonzero(mask)))
 
@@ -78,6 +82,7 @@ def cheapest_first(env, mask):
 
 
 def run_episode(env, policy, seed, options=None):
+    """Play one episode with a policy and return its statistics."""
     obs, info = env.reset(seed=seed, options=options)
     total, term, trunc = 0.0, False, False
     while not (term or trunc):
@@ -118,6 +123,7 @@ def evaluate(policies, director="scripted", director_model=None, n_per_disease=2
 
 
 def print_table(rows, title):
+    """Print the evaluation table."""
     ds = list(DISEASES)
     print(f"\n{title}")
     print(f"{'policy':16s}" + "".join(f"{d:>24s}" for d in ds) + f"{'MEAN':>9s}")
@@ -135,10 +141,12 @@ class _Progress(BaseCallback):
     """Publishes progress into a shared dict and stops early when asked."""
 
     def __init__(self, progress, should_stop, base=0):
+        """Create the progress callback."""
         super().__init__()
         self.progress, self.should_stop, self.base = progress, should_stop, base
 
     def _on_step(self) -> bool:
+        """Called each training step: report progress and allow stopping."""
         self.progress["steps"] = self.base + self.num_timesteps
         buf = self.model.ep_info_buffer
         if buf:
@@ -147,6 +155,7 @@ class _Progress(BaseCallback):
 
 
 def _save(model, path):
+    """Save a model checkpoint."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if os.path.exists(path + ".zip"):
         shutil.copy(path + ".zip", os.path.join(os.path.dirname(path), f"backup_{os.path.basename(path)}_{int(time.time())}.zip"))
@@ -154,6 +163,7 @@ def _save(model, path):
 
 
 def _fit(make_env, steps, seed, progress, should_stop, base, phase, n_envs, init_from=None):
+    """Train a model for some steps, saving progress."""
     progress["phase"] = phase
     vec = make_vec_env(make_env, n_envs=n_envs, seed=seed, vec_env_cls=DummyVecEnv)
     model = MaskablePPO("MlpPolicy", vec, seed=seed, verbose=0, **PPO_KW)
@@ -211,6 +221,7 @@ def train_agent(steps, path=None, progress=None, should_stop=lambda: False, n_en
 # --------------------------------------------------------------------------
 
 def main():
+    """Command-line entry point for training and evaluation."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--rounds", type=int, default=2)
     ap.add_argument("--plague-steps", type=int, default=150_000, help="per round")
@@ -228,6 +239,7 @@ def main():
         done = threading.Event()
 
         def report():
+            """Report progress to the caller."""
             while not done.wait(30):
                 print(f"  [{time.time() - t0:5.0f}s] round {progress.get('round')}/{args.rounds} "
                       f"{progress.get('phase')}: {progress.get('steps', 0):,}/{progress.get('total', 0):,} "

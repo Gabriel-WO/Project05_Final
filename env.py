@@ -56,6 +56,7 @@ DEFAULT_REWARD_WEIGHTS = {
 
 
 class OutbreakEnv(gym.Env):
+    """Gymnasium environment for the plague AI: buy/sell traits, wait, and survive the cure director."""
     metadata = {"render_modes": ["human", "rgb_array"], "render_fps": 10}
 
     def __init__(
@@ -82,6 +83,7 @@ class OutbreakEnv(gym.Env):
         cure_days: float = 300.0,
         render_mode: str | None = None,
     ):
+        """Create the world, trait economy and (optional) cure director from the given settings."""
         super().__init__()
         assert render_mode in (None, *self.metadata["render_modes"])
         self.render_mode = render_mode
@@ -155,6 +157,7 @@ class OutbreakEnv(gym.Env):
     # ------------------------------------------------------------------
 
     def reset(self, *, seed: int | None = None, options: dict | None = None):
+        """Start a new game: new world, starting city, points and traits."""
         super().reset(seed=seed)
         options = options or {}
         rng = self.np_random
@@ -211,10 +214,12 @@ class OutbreakEnv(gym.Env):
         return self._obs(), self._info()
 
     def step(self, action: int):
+        """Apply the plague's action, then simulate one decision interval (a week) and return the usual Gymnasium tuple."""
         ctx = self.step_begin(action)
         return self._advance_run(ctx)
 
     def _advance_run(self, ctx: dict):
+        """Simulate the days of one interval in one go (used by step)."""
         terminated = False
         for _ in range(self.days_per_step):
             terminated = self.sim_day(ctx)
@@ -253,6 +258,7 @@ class OutbreakEnv(gym.Env):
 
     # The three pieces below let the viewer play a decision interval one day at a time.
     def _advance_begin(self, reward: float, illegal: bool) -> dict:
+        """Start a decision interval: remember counters so rewards can be computed at the end."""
         w = self.world
         return dict(reward=reward, illegal=illegal, cum0=w.cum_infections.sum(), dead0=w.D.sum(),
                     reached0=(w.cum_infections > 0).sum(), response0=self.response)
@@ -278,6 +284,7 @@ class OutbreakEnv(gym.Env):
         return False
 
     def _advance_end(self, ctx: dict, terminated: bool):
+        """Finish a decision interval: compute the reward, the observation and the done flags."""
         w = self.world
         reward = ctx["reward"]
         reward += self.w["infection"] * (w.cum_infections.sum() - ctx["cum0"]) / self._pop_total
@@ -336,15 +343,19 @@ class OutbreakEnv(gym.Env):
     CLOSE_COST, CAMPAIGN_COST = 5.0, 10.0
 
     def research_cost(self) -> float:
+        """DNA-style funds needed for the next research level."""
         return 8.0 * (self.research_level + 1)
 
     def surveillance_cost(self) -> float:
+        """Funds needed for the next surveillance level."""
         return 8.0 * (self.surv_level + 1)
 
     def n_closed(self) -> int:
+        """Number of airports and ports the director currently has closed."""
         return int((self.world.air_open == 0).sum() + (self.world.sea_open == 0).sum())
 
     def defender_masks(self) -> np.ndarray:
+        """Boolean mask of legal director moves."""
         n, w = self.n, self.world
         m = np.zeros(self.n_def_actions, dtype=bool)
         m[0] = True
@@ -383,6 +394,7 @@ class OutbreakEnv(gym.Env):
         return True
 
     def defender_action_name(self, a: int) -> str:
+        """Human-readable name of a director move."""
         n = self.n
         if a == 0:
             return "wait"
@@ -406,6 +418,7 @@ class OutbreakEnv(gym.Env):
         return np.where(prev > floor, prev, 0.0)
 
     def defender_obs(self) -> np.ndarray:
+        """Observation vector seen by the cure director (detected cases, funds, cure, closures...)."""
         w = self.world
         doy = 2 * math.pi * w.day_of_year() / 365.0
         seen = self.detected()
@@ -439,6 +452,7 @@ class OutbreakEnv(gym.Env):
         return 0
 
     def _defender_turn(self) -> None:
+        """Let the director pick (and apply) its weekly move, and record it with a reason."""
         mode = self._def_mode
         if mode in ("none", "external"):
             return
@@ -492,6 +506,7 @@ class OutbreakEnv(gym.Env):
         self.funds = min(60.0, max(0.0, self.funds + income - upkeep))
 
     def action_name(self, action: int) -> str:
+        """Human-readable name of a plague action."""
         if action == WAIT:
             return "wait"
         if action <= self.n_traits:
@@ -499,6 +514,7 @@ class OutbreakEnv(gym.Env):
         return f"sell:{self.traits[action - 1 - self.n_traits].name}"
 
     def _buy(self, i: int) -> None:
+        """Buy a trait: pay its price and apply its effects."""
         price = self.prices()[i]
         self.points -= price
         self.paid[i] = price
@@ -506,6 +522,7 @@ class OutbreakEnv(gym.Env):
         self._recompute_modifiers()
 
     def _sell(self, i: int) -> None:
+        """Devolve a trait: refund a few points and remove its effects."""
         self.points += self.refunds()[i]
         self.unlocked[i] = False
         self.paid[i] = 0.0
@@ -539,6 +556,7 @@ class OutbreakEnv(gym.Env):
     # ------------------------------------------------------------------
 
     def _earn_points(self, cum_before: np.ndarray) -> None:
+        """Award DNA points for new infections and newly reached cities."""
         w = self.world
         new_inf = (w.cum_infections - cum_before).sum() / self._pop_total
         newly_reached = ((cum_before == 0) & (w.cum_infections > 0)).sum()
@@ -598,6 +616,7 @@ class OutbreakEnv(gym.Env):
     # ------------------------------------------------------------------
 
     def _obs(self) -> np.ndarray:
+        """Build the observation vector for the plague agent."""
         w = self.world
         pop = w.pop.astype(np.float64)
         inf = (w.E + w.I) / pop
@@ -636,6 +655,7 @@ class OutbreakEnv(gym.Env):
         return np.clip(obs, -1.0, 10.0).astype(np.float32)
 
     def _info(self) -> dict:
+        """Collect the summary numbers returned with every step."""
         w = self.world
         return {
             "day": w.day,
@@ -665,6 +685,7 @@ class OutbreakEnv(gym.Env):
     MAP_W, MAP_H, SIDE_W = 760, 480, 240
 
     def render(self):
+        """Draw the game with the built-in simple renderer (human render mode)."""
         if self.render_mode is None or self.world is None:
             return None
         import pygame
@@ -686,6 +707,7 @@ class OutbreakEnv(gym.Env):
 
         # map: equirectangular, lat 80N..60S
         def project(lat, lon):
+            """Project a latitude/longitude to a pixel on the simple renderer's map."""
             x = (lon + 180.0) / 360.0 * self.MAP_W
             y = (80.0 - lat) / 140.0 * self.MAP_H
             return int(x), int(y)
@@ -741,6 +763,7 @@ class OutbreakEnv(gym.Env):
         return np.transpose(np.array(pygame.surfarray.pixels3d(s)), (1, 0, 2))
 
     def close(self):
+        """Release rendering resources."""
         if self._screen is not None:
             import pygame
             pygame.quit()

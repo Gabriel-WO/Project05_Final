@@ -78,12 +78,14 @@ CITY_GATEWAYS = {
 
 
 def haversine_km(lat1, lon1, lat2, lon2):
+    """Great-circle distance in km between two lat/lon points."""
     p1, p2 = math.radians(lat1), math.radians(lat2)
     a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
     return 2 * 6371.0 * math.asin(math.sqrt(a))
 
 
 def sha256(path: Path) -> str:
+    """SHA-256 hash of a file, recorded so the data can be verified."""
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
@@ -92,6 +94,7 @@ def sha256(path: Path) -> str:
 # --------------------------------------------------------------------------
 
 def build_air(cities):
+    """Build the air-travel mixing matrix from OpenFlights routes (route counts plus a one-stop discount)."""
     airports = {}
     with open(RAW / "airports.dat", newline="", encoding="utf-8") as f:
         for row in csv.reader(f):
@@ -168,6 +171,7 @@ def build_air(cities):
 # --------------------------------------------------------------------------
 
 def build_sea(cities):
+    """Build the sea-travel mixing matrix by routing between ports over the shipping-lane graph."""
     gj = json.load(open(RAW / "Shipping_Lanes_v1.geojson"))
     pts, node_edges, line_id = [], [], []
     lid = 0
@@ -253,6 +257,7 @@ def build_sea(cities):
 # --------------------------------------------------------------------------
 
 def build_land(cities):
+    """Build the assumed overland mixing matrix: cities on one landmass, weighted by population and distance."""
     names = [c[0] for c in cities]
     n = len(cities)
     raw = np.zeros((n, n))
@@ -270,6 +275,7 @@ def build_land(cities):
 
 
 def main():
+    """Build data/network.json from the raw datasets and print a short sanity report."""
     cities = _CITY_ROWS
     print("== air ==")
     air, ai = build_air(cities)

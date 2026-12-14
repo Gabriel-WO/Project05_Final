@@ -40,6 +40,7 @@ MODES = ("air", "sea", "land")
 
 @dataclass
 class Hop:
+    """One leg of a route: from city, to city and the travel mode."""
     src: int
     dst: int
     prob: float          # probability one infectious person in src seeds dst
@@ -47,16 +48,19 @@ class Hop:
 
     @property
     def mode(self) -> str:
+        """Name of the travel mode of this leg (air, sea or land)."""
         return MODES[self.mode_code]
 
 
 @dataclass
 class Route:
+    """A best path between two cities with its overall probability."""
     hops: list[Hop]
     prob: float          # product of hop probabilities
 
     @property
     def cities(self) -> list[int]:
+        """City names along the route."""
         return [self.hops[0].src] + [h.dst for h in self.hops] if self.hops else []
 
 
@@ -96,6 +100,7 @@ def hop_probabilities(world, kind: str = "seed") -> tuple[np.ndarray, np.ndarray
     n = world.n
 
     def mu_for(M, scale):
+        """Convert a mixing matrix into per-day hop probabilities for one travel mode."""
         return (M * scale * c.mixing_scale).T * beta_S[None, :] * T / N[:, None]   # [i, j] = M[j, i] ...
 
     if world.layered:
@@ -113,6 +118,7 @@ def hop_probabilities(world, kind: str = "seed") -> tuple[np.ndarray, np.ndarray
 
 
 def _graph(p: np.ndarray) -> nx.DiGraph:
+    """Build the weighted graph of hop probabilities used for the shortest-path search."""
     G = nx.DiGraph()
     n = p.shape[0]
     G.add_nodes_from(range(n))
@@ -165,6 +171,7 @@ def route_to(p: np.ndarray, mode: np.ndarray, origin: int, target: int, k: int =
 
 
 def describe(route: Route, names: list[str]) -> str:
+    """Describe a route as readable text."""
     parts = [names[route.hops[0].src]]
     for h in route.hops:
         parts.append(f"-({h.mode} {h.prob:.1%})-> {names[h.dst]}")
