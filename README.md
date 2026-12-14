@@ -2,7 +2,7 @@
 
 **Project04_FINAL | ADV Machine Learning & AI**
 
-## The question
+## Overview
 *Can an A\*-style search, a reinforcement-learning agent and a supervised model be combined in one game so that two AIs
 compete over a realistic travel network, and what does each technique actually contribute?*
 
@@ -12,7 +12,7 @@ disease evolves, a cure director (reinforcement learning) responds, route search
 travels, and a ridge-regression advisor (supervised ML) recommends start cities. You can play the plague yourself or
 watch the AI do it.
 
-## Approach in one paragraph
+## Approach
 Build a stochastic epidemic simulator on real network data, wrap it as a Gymnasium environment, train two MaskablePPO
 agents against each other, use path search both as a visualisation and as a feature for a small supervised model, and
 evaluate everything against simple baselines. Where I lacked data I used clearly labelled placeholders (see `SOURCES.md`).
@@ -112,18 +112,10 @@ Mean plague-agent return per game, averaged over four diseases (12 games each):
 - Negative or unclear findings: self-play ran only a few rounds, there is no evidence of convergence to an equilibrium, and the
   samples are small. See the limitations in `SOURCES.md`.
 
-## Documented assistance and resources
-**AI assistance (honest disclosure).** I built this project in a long conversation with Claude (Anthropic), a coding
-assistant. Claude wrote most of the first-draft code and documentation under my direction, and ran training and tests in
-its own sandbox. I chose the topic and the direction, decided what to change at each step (for example the trait economy,
-the awareness mechanic, the colours, the slower pace and the interface), and reviewed and ran the game on my own machine.
-Claude also explained the algorithms to me. Because Claude produced much of the code, I am responsible for understanding it
-well enough to explain and defend it, and the sections above and the slides are written for that purpose.
-
 ## AI Use
 
 I used **Claude (Anthropic)** to help build this project.
 
 **Other resources.** OpenFlights (airports and routes, ODbL), Benden's Global Shipping Lanes (Zenodo), Natural Earth,
 Brockmann and Helbing (2013) for effective distance, and the Plague Inc. game and wiki as design inspiration. Libraries:
-pygame, numpy, gymnasium, networkx, PyTorch, stable-baselines3 and sb3-contrib, scipy. No code was copied from classmates.
+pygame, numpy, gymnasium, networkx, PyTorch, stable-baselines3 and sb3-contrib, scipy.
