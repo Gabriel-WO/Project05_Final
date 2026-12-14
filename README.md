@@ -1,9 +1,21 @@
 # Outbreak Sim
 
-A Plague Inc.-style strategy game built to combine three course topics in one project: **search (pathfinding)**,
-**reinforcement learning** and **supervised machine learning**. An epidemic spreads between 14 major cities over a real
-air-route network, a real shipping-lane network and an overland layer. Two trained AIs play against each other, or
-against you.
+**Project04_FINAL | ADV Machine Learning & AI**
+
+## The question
+*Can an A\*-style search, a reinforcement-learning agent and a supervised model be combined in one game so that two AIs
+compete over a realistic travel network, and what does each technique actually contribute?*
+
+The project is a Plague Inc.-style strategy game. An epidemic spreads between 14 major cities over a real air-route
+network, a real shipping-lane network and an overland layer. A plague agent (reinforcement learning) chooses how the
+disease evolves, a cure director (reinforcement learning) responds, route search (A\*/Dijkstra) explains how the disease
+travels, and a ridge-regression advisor (supervised ML) recommends start cities. You can play the plague yourself or
+watch the AI do it.
+
+## Approach in one paragraph
+Build a stochastic epidemic simulator on real network data, wrap it as a Gymnasium environment, train two MaskablePPO
+agents against each other, use path search both as a visualisation and as a feature for a small supervised model, and
+evaluate everything against simple baselines. Where I lacked data I used clearly labelled placeholders (see `SOURCES.md`).
 
 ## How to play
 1. Run `play.py` (double-click `Play.command` / `Play.bat`, or press Run in any editor). Needs Python 3.10+. If a
@@ -81,3 +93,37 @@ is validated against the same simulator it learned from, so it shows consistency
 ## Retraining
 After changing the city list, traits or observations, retrain from the menu (**Train the AIs**) or run `python train.py`;
 old models no longer fit when the observation size changes.
+
+## Results
+Mean plague-agent return per game, averaged over four diseases (12 games each):
+
+| Policy | vs scripted cure AI | vs trained cure AI |
+|---|---|---|
+| Always wait | 1.2 | 1.2 |
+| Random legal move | 1.4 | 1.4 |
+| Cheapest trait first | 2.7 | 2.3 |
+| **Trained plague agent** | **10.0** | **9.9** |
+
+- The trained agent clearly beats every baseline. Part of that gap comes from my reward design: the death weight of 20 made
+  cheap lethal symptoms very strong. Returns are only comparable within the same reward setup.
+- The trained cure director is only about as good as my scripted one. It did not clearly learn a better strategy.
+- Start-city advisor: leave-one-city-out correlation 0.99, mean regret 0.16 (on a scale of about 20). This is validated
+  against the same simulator it was trained on, so it shows consistency, not real-world accuracy.
+- Negative or unclear findings: self-play ran only a few rounds, there is no evidence of convergence to an equilibrium, and the
+  samples are small. See the limitations in `SOURCES.md`.
+
+## Documented assistance and resources
+**AI assistance (honest disclosure).** I built this project in a long conversation with Claude (Anthropic), a coding
+assistant. Claude wrote most of the first-draft code and documentation under my direction, and ran training and tests in
+its own sandbox. I chose the topic and the direction, decided what to change at each step (for example the trait economy,
+the awareness mechanic, the colours, the slower pace and the interface), and reviewed and ran the game on my own machine.
+Claude also explained the algorithms to me. Because Claude produced much of the code, I am responsible for understanding it
+well enough to explain and defend it, and the sections above and the slides are written for that purpose.
+
+## AI Use
+
+I used **Claude (Anthropic)** to help build this project.
+
+**Other resources.** OpenFlights (airports and routes, ODbL), Benden's Global Shipping Lanes (Zenodo), Natural Earth,
+Brockmann and Helbing (2013) for effective distance, and the Plague Inc. game and wiki as design inspiration. Libraries:
+pygame, numpy, gymnasium, networkx, PyTorch, stable-baselines3 and sb3-contrib, scipy. No code was copied from classmates.
