@@ -114,7 +114,7 @@ Mean plague-agent return per game, averaged over four diseases (12 games each):
 
 ## AI Use
 
-I used **Claude (Anthropic)** to help build this project.
+I used **Claude (Anthropic)** to help build this project. It helped me build the algorithms, write files / documentation, and draft the README. 
 
 **Other resources.** OpenFlights (airports and routes, ODbL), Benden's Global Shipping Lanes (Zenodo), Natural Earth,
 Brockmann and Helbing (2013) for effective distance, and the Plague Inc. game and wiki as design inspiration. Libraries:
